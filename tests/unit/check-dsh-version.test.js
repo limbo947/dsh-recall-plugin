@@ -380,6 +380,41 @@ describe('buildReport', () => {
     })
     expect(r.lines.join('\n')).not.toContain('dist-tags:')
   })
+
+  // 0.2.3-alpha.3 的实测教训：profile 里 pnpm 按旧范围自动装的嵌套副本先命中
+  // （schemastery 3.19.0），宿主树里已是 3.20.0-alpha.2——只查前者时越界不漏报。
+  it('dsh 随包副本越界：即使 profile 副本在范围内也要判红', () => {
+    const peer = { name: '@deepseek-ai/schemastery', range: '^3.19.0', installed: '3.19.0', bundled: '3.20.0-alpha.2' }
+    const r = buildReport({ local: '0.2.3-alpha.3', mirror: '0.2.3-alpha.3', contract: '0.2.3-alpha.3', latest: '0.2.3-alpha.3', peers: [peer] })
+    expect(r.ok).toBe(false)
+    expect(r.exitCode).toBe(1)
+    const text = r.lines.join('\n')
+    expect(text).toContain('dsh 随包副本 3.20.0-alpha.2 不在 peer 范围')
+    expect(text).toContain('宿主加载的是 dsh 树内的副本')
+  })
+
+  it('两份副本不同但都在范围内：只提示差异，不判红', () => {
+    const peer = { name: '@deepseek-ai/schemastery', range: '^3.18.1 || >=3.20.0-alpha.1 <3.21.0', installed: '3.19.0', bundled: '3.20.0-alpha.2' }
+    const r = buildReport({ local: '0.2.3-alpha.3', mirror: '0.2.3-alpha.3', contract: '0.2.3-alpha.3', latest: '0.2.3-alpha.3', peers: [peer] })
+    expect(r.ok).toBe(true)
+    expect(r.lines.join('\n')).toContain('dsh 随包 3.20.0-alpha.2 / profile 副本 3.19.0（均在范围内）')
+  })
+
+  it('两份副本相同：不产生差异提示（无噪音）', () => {
+    const peer = { name: '@deepseek-ai/cordis', range: '^4.0.1 || >=4.2.0-alpha.1 <4.3.0', installed: '4.2.0-alpha.2', bundled: '4.2.0-alpha.2' }
+    const r = buildReport({ local: '0.2.3-alpha.3', mirror: '0.2.3-alpha.3', contract: '0.2.3-alpha.3', latest: '0.2.3-alpha.3', peers: [peer] })
+    expect(r.ok).toBe(true)
+    expect(r.lines.join('\n')).not.toContain('随包')
+  })
+
+  it('老形状 peer（无 bundled 字段）：行为与改动前一致', () => {
+    const r = buildReport({
+      local: '0.1.1-rc.2', mirror: '0.1.1-rc.2', contract: '0.1.1-rc.2', latest: '0.1.1-rc.2',
+      peers: [{ name: '@deepseek-ai/dsh-shell', range: '>=0.1.1-rc.1 <0.1.2', installed: '0.1.1-rc.2' }],
+    })
+    expect(r.ok).toBe(true)
+    expect(r.lines.join('\n')).not.toContain('随包')
+  })
 })
 
 describe('newestVersion（dist-tags 取较新者）', () => {

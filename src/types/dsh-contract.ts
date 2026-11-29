@@ -121,6 +121,17 @@ export interface SessionStore {
   create?(id?: string, options?: unknown): Session
 }
 
+// ---- workingDirectory（0.2.3+：会话目录可被 Host 移动）----
+// 官方语义（dsh-working-directory）：header.cwd 是**不可变的原项目标记**，Host
+// 移动目录（enter_worktree / exit_worktree）只经 ctx.workingDirectory.set 提交
+// `workspace-root/change` 事件，再由服务维护的 projection 记住现值。get 是纯
+// 内存读（官方文档：without filesystem I/O），对没有移动记录的会话返回
+// header.cwd，故「服务在位」等于「比 header.cwd 更准」。旧版 dsh 无此服务，
+// 读取侧一律 ctx.get 探测 + 回落 header.cwd（与 sessionQuery 同款可选面）。
+export interface WorkingDirectoryService {
+  get(session: Session): string
+}
+
 // 0.1.2 迁包后 fork 签名逐字段一致；不传 increaseTitle 避免「xxx 2」递增（I6）
 export interface SessionsForkService {
   fork(opts: { sessionId: string; atSeq?: number; increaseTitle?: boolean }): Promise<string>

@@ -101,6 +101,10 @@ export interface Runtime {
   recordError(text: string): void
   writeTextViaShell(file: string, text: string): Promise<void>
   resolveRoot(sessionId: string | null): Promise<string | null>
+  // 会话当前目录（0.2.3+ 经 workingDirectory 服务读；服务缺席或抛错返回 null，
+  // 调用方回落 session.header.cwd）。入参放宽为 unknown：调用方可能只有
+  // agents 注册表给的会话片段，运行时不改它、只原样递给官方服务
+  currentDirOf(session: unknown): string | null
   resolveGit(): Promise<string>
   homeDirFor(root: string): Promise<string | null>
   resolveHomeContainer(): Promise<string | null>

@@ -19,7 +19,7 @@ import * as posixScripts from './scripts.posix.js'
 import { classifyEnvError } from './diagnostics.js'
 import type { Runtime, SharedState, StoreInfo, ShellRunOptions, ErrorRecord, ShellDialect, EnsureGitResult } from '../types/state.js'
 import type { PwshScripts, PosixScripts } from '../types/scripts.js'
-import type { HostContext, SessionQueryEngine, ShellExecutor, ShellExecRequest, ShellRunResult } from '../types/dsh-contract.js'
+import type { HostContext, Session, SessionQueryEngine, ShellExecutor, ShellExecRequest, ShellRunResult, WorkingDirectoryService } from '../types/dsh-contract.js'
 import type { ResolvedConfig } from '../types/config.js'
 
 // home 不可写时迁移重试的节流间隔：避免每条消息都白试一次注定失败的迁移
@@ -566,8 +566,44 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
     } catch (error) { /* best-effort：清扫失败不影响原始错误的抛出 */ }
   }
 
+  // 会话当前目录（0.2.3+）：Host 可把会话目录移进 Git 工作树
+  // （enter_worktree / exit_worktree → ctx.workingDirectory.set），而
+  // session.header.cwd 是不可变的原项目标记（dsh-working-directory 的类型注释
+  // 明写「the immutable Session header retains the original project」）。只跟
+  // header 走会让工作树里的消息把**原检出目录**快照进 store：写入的树与用户
+  // 正在编辑的树不是同一棵，回退同样落在原检出上。服务缺席或抛错返回 null，
+  // 调用方回落 header.cwd（旧版 dsh 无此服务）。
+  function currentDirOf(session: unknown): string | null {
+    if (!session) return null
+    const wd = ctx.get<WorkingDirectoryService>('workingDirectory')
+    if (!wd || typeof wd.get !== 'function') return null
+    try {
+      const dir = wd.get(session as Session)
+      return typeof dir === 'string' && dir ? dir : null
+    } catch (error) { return null }
+  }
+
+  // 尾分隔符归一（win32 保 "D:\" 三字符盘根；POSIX 保 "/" 根）：cwd 是否带尾
+  // 斜杠由上游决定，不归一会让哈希输入不一致（换 store 目录），也会让排除
+  // 扫描的 ${f#"$root"/} 前缀剥离错一位。
+  function normalizeRoot(raw: string): string {
+    const root = raw.replace(/[\\/]+$/, '') || (isWin ? raw : '/')
+    return (isWin && root.length === 2) ? root + '\\' : root
+  }
+
   async function resolveRoot(sessionId: string | null): Promise<string | null> {
     const key = sessionId ? String(sessionId) : 'fallback'
+    const live = sessionId ? sessions.get(sessionId) : null
+    // 活会话先去服务取当前目录：目录可能已被移动，缓存里的旧值会把它遮住。
+    // get 是纯内存读（无 IO），逐次现取不付出进程/磁盘代价。
+    if (live) {
+      const current = currentDirOf(live)
+      if (current) {
+        const root = normalizeRoot(current)
+        state.roots.set(key, root)
+        return root
+      }
+    }
     const cached = state.roots.get(key)
     if (cached) return cached
     let root = null
@@ -576,12 +612,9 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
     // 结果不缓存——它通常是 harness 启动目录而非会话真实 cwd，一旦缓存，
     // 会话稍后变 live/持久化后仍被旧错误根遮蔽，撤回按钮永不出现。
     let authoritative = false
-    if (sessionId) {
-      const session = sessions.get(sessionId)
-      if (session && session.header && session.header.cwd) {
-        root = session.header.cwd
-        authoritative = true
-      }
+    if (live && live.header && live.header.cwd) {
+      root = live.header.cwd
+      authoritative = true
     }
     if (!root && sessionId) {
       // 冷会话（尚未 live，如页面先于会话注册就绪加载）从持久化 header
@@ -605,11 +638,7 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
       if (sp && sp.workspaceRoot) root = sp.workspaceRoot
     }
     if (root) {
-      // 尾分隔符归一（win32 保 "D:\" 三字符盘根；POSIX 保 "/" 根）：
-      // cwd 是否带尾斜杠由上游决定，不归一会让哈希输入不一致（换 store
-      // 目录），也会让排除扫描的 ${f#"$root"/} 前缀剥离错一位。
-      root = root.replace(/[\\/]+$/, '') || (isWin ? root : '/')
-      if (isWin && root.length === 2) root += '\\'
+      root = normalizeRoot(root)
       if (authoritative) state.roots.set(key, root)
     }
     return root
@@ -1130,5 +1159,5 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
     return found
   }
 
-  return { state, isWin, scripts, recordError, runShell, runShellMeta, writeTextViaShell, resolveRoot, resolveGit, homeDirFor, resolveHomeContainer, resolveStore, storeFromDir, tryUpgradeToHome, ensureGit, cleanupLegacy, cleanupAfterGitFailure, rootsWithExistingStore }
+  return { state, isWin, scripts, recordError, runShell, runShellMeta, writeTextViaShell, resolveRoot, currentDirOf, resolveGit, homeDirFor, resolveHomeContainer, resolveStore, storeFromDir, tryUpgradeToHome, ensureGit, cleanupLegacy, cleanupAfterGitFailure, rootsWithExistingStore }
 }

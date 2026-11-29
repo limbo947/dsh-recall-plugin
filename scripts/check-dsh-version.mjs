@@ -264,6 +264,17 @@ export function profileRoots() {
   }
 }
 
+/** 读某 package.json 的 version；不存在 / 损坏一律返回 null（best-effort）。 */
+function readVersionAt(file) {
+  if (!fs.existsSync(file)) return null
+  try {
+    const version = JSON.parse(fs.readFileSync(file, 'utf8')).version
+    return typeof version === 'string' && version ? version : null
+  } catch {
+    return null
+  }
+}
+
 /** 在候选安装树里找 @deepseek-ai/<name> 的已装版本；找不到返回 null
  * （best-effort——peer 包没装全局很正常，不报错只跳过）。 */
 export function findPackageVersion(pkgName) {
@@ -274,14 +285,20 @@ export function findPackageVersion(pkgName) {
     globalRoot,
   ].filter(Boolean))
   for (const root of roots) {
-    const file = path.join(root, pkgName, 'package.json')
-    if (!fs.existsSync(file)) continue
-    try {
-      const version = JSON.parse(fs.readFileSync(file, 'utf8')).version
-      if (typeof version === 'string' && version) return version
-    } catch { /* 损坏的 package.json 当未找到，继续探测下一个根 */ }
+    const version = readVersionAt(path.join(root, pkgName, 'package.json'))
+    if (version) return version
   }
   return null
+}
+
+/** dsh 实装树内 @deepseek-ai/<name> 的副本版本（宿主自身加载的那份）。
+ * 单看 findPackageVersion 会漏掉一路：npm 模式的 profile 里 pnpm 按旧 peer 范围
+ * 自动装的嵌套副本先命中，宿主树里的新副本即使越界也不会被报出——0.2.3-alpha.3
+ * 实测 schemastery 就是这样漏的（profile 3.19.0 命中，dsh 树 3.20.0-alpha.2 越界）。 */
+export function findDshBundledVersion(pkgName) {
+  const globalRoot = npmGlobalRoot()
+  if (!globalRoot) return null
+  return readVersionAt(path.join(globalRoot, '@deepseek-ai', 'dsh', 'node_modules', pkgName, 'package.json'))
 }
 
 /** 本地已装 dsh 主包版本（@deepseek-ai/dsh），找不到返回 null。 */
@@ -464,6 +481,17 @@ export function buildReport({ local, mirror, contract, latest, distTags, peers }
     } else {
       lines.push(`  ✓ ${peer.name}: ${peer.range}（本地 ${peer.installed} 在范围内）`)
     }
+    // dsh 树内副本才是宿主自己加载的那份。npm 模式的 profile 往往还嵌着一份
+    // pnpm 按旧范围自动装的副本，两者可以差好几条线——只校验前一份会漏掉
+    // 「宿主已升到新线、peer 范围却没跟上」（0.2.3-alpha.3 的 schemastery 实例）。
+    const bundledOk = peer.bundled == null ? null : satisfiesRange(peer.bundled, peer.range)
+    if (bundledOk === false) {
+      lines.push(`  ✗ ${peer.name} dsh 随包副本 ${peer.bundled} 不在 peer 范围 ${peer.range} 内（profile 副本 ${peer.installed ?? '未装'}）`)
+      lines.push('      → 给该 peer 追加覆盖 dsh 树那份的段（宿主加载的是 dsh 树内的副本）')
+      ok = false
+    } else if (bundledOk === true && peer.bundled !== peer.installed) {
+      lines.push(`  · ${peer.name}: dsh 随包 ${peer.bundled} / profile 副本 ${peer.installed}（均在范围内）`)
+    }
   }
 
   if (latest) {
@@ -495,7 +523,12 @@ export function buildPeers() {
   const peers = pkg.peerDependencies || {}
   return Object.keys(peers)
     .filter((name) => name.startsWith('@deepseek-ai/'))
-    .map((name) => ({ name, range: peers[name], installed: findPackageVersion(name) }))
+    .map((name) => ({
+      name,
+      range: peers[name],
+      installed: findPackageVersion(name),
+      bundled: findDshBundledVersion(name),
+    }))
 }
 
 export function main() {

@@ -174,8 +174,12 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
           if (!agent || agent.status !== 'running') continue
           // 发起会话自身的 agent（覆盖最常见场景：本会话 agent 在跑）
           if (sessionId && String(agent.id) === String(sessionId)) return true
-          // 跨会话同工作区：另一会话的 agent 在同一个目录跑也会被文件回退波及
-          const cwd = agent.session && agent.session.header && agent.session.header.cwd
+          // 跨会话同工作区：另一会话的 agent 在同一个目录跑也会被文件回退波及。
+          // 目录优先取 workingDirectory 现值——0.2.3+ 会话可被 Host 移进工作树，
+          // 那时 header.cwd 只剩不可变的原项目，按它比对会漏掉同一工作树里的
+          // 另一个 agent；服务缺席（旧版 dsh）回落 header.cwd。
+          const sess = agent.session
+          const cwd = sess ? (rt.currentDirOf(sess) || (sess.header && sess.header.cwd)) : null
           if (root && cwd && normalizeWorkdir(cwd) === normalizeWorkdir(root)) return true
         }
         return false

@@ -7,6 +7,30 @@
 >
 > 出处标注为 2026-09-01 核验（alpha.3）；每次 dsh 升级后按「复查动作」更新本节「核验日期」。
 >
+> **0.2.3-alpha.3 核验（2026-11-28）——零破坏、零改码；兼容声明扩段（已实装）；宿主可启动，活体回归已补**：
+> **版本链路**：`0.2.3-alpha.1`(11-22) → `alpha.3`(11-28)，跨 `alpha.2`（仅 Node 要求一条），两版合并增量。alpha.3 release notes 63 条（5 新增 / 14 优化 / 21 修复 / 23 其他）。
+> **核验方式**：release notes 逐条筛查 + **官方随包升级指南**（`node_modules/@deepseek-ai/dsh/docs/upgrade-guide/`，本版新增的一手迁移说明，alpha.2 目录 29 篇）+ **两棵实装树逐文件 SHA256**（旧目录整体改名保留作基线）+ 消费点逐行 diff + 门禁实跑 + React 19 类型 / 运行时试跑 + 真实浏览器冒烟 + 镜像 13 源重拉。
+> **客户端换到 React 19（新增 I50）**：外壳静态资源的 React 版本串为 `19.3.1`，模块表暴露 `react` / `react-dom` / `react/jsx-runtime` / `react-dom/client`，官方指南明言不再支持 React 18。插件 `react` external、无自带副本，指南点名的已移除 API 与类型坑全仓库 0 处；`@types/react 19.3.3` 下 `tsc` 0 错误，React 19.3.1 运行时下组件测试 143/143。
+> **slot 渲染包裹层与按包隔离（新增 I51）**：list 条目有 `[data-slot-item]` 行根、hoc 层 children 有 `[data-slot-children]`、Component Factory 有 `[data-slot-factory]`，均为 `display: contents`；插件 CSS 无跨官方 DOM 的组合器，编辑卡按 `data-slot` 读 composer chip 的写法在新包裹层下照常命中。隔离由 `__unstable_enable_client_isolation` 按包开启、缺省关闭，本插件未开也不应开。
+> **消费面逐字节零漂移**：`dsh-shell` / `dsh-session-query` / `dsh-settings` / `dsh-host-webserver` / `dsh-workspace` / `dsh-working-directory` / `dsh-api-workspace-controller` / `dsh-client-connection` / `dsh-attachment` 除 `package.json` 外完全一致；`dsh-session` 运行时产物仅 1 行（header 校验多接受 `origin: "side"`），`fork.d.ts` 相同；`dsh-sandbox-policy` 的 `lib` 未变。
+> **fork 纯加法**：`ISessions.fork` 末尾多一个可选 `origin?: 'side'`（侧栏对话用，插件不传），Host 切点仍是 `atSeq ?? latestCompletedPrefixBoundary(source.events)`；`SessionHeader.origin` 放宽为 `'subagent' | 'side'`，插件只以 `=== 'subagent'` 跳过子智能体快照，`side` 会话照常拍快照。「分支会话排在来源上方」的修复挂在官方 `uiWorkspace.fork` 的 `onCreated → placeFork`，插件直调 `sessions.fork` 不经过。
+> **peer 扩段（本轮必改项）**：cordis `4.1.0 → 4.2.0-alpha.2`、schemastery `3.19.0 → 3.20.0-alpha.2` 两条越界，各追加 prerelease 线的段（`>=4.2.0-alpha.1 <4.3.0`、`>=3.20.0-alpha.1 <3.21.0`）；`react` peer 补 `^19.3.1`；`dshReleases` 补 `0.2.3-alpha.3`。六条 `dsh-*` peer 的 `>=0.2.3-alpha.1 <0.3.0` 已覆盖，无需再动。**巡检盲区**：`check:dsh` 对 schemastery 读的是 profile 根副本（3.19.0），dsh 树内的 3.20.0-alpha.2 越界未被报出，本轮靠两树对比兜住。
+> **环境**：alpha.2 起官方要求 Node `^24.22.3 || >=26.13.1`；本机 24.14.1 仅得 `EBADENGINE` 告警，启动器无运行时强制，宿主实测可启动——属环境风险，升级 Node 待定。alpha.1 的上游包装损坏已解除（loader `1.2.0-alpha.2`）。
+> **门禁（alpha.3 实装）**：`typecheck`、单测 **639**、client **143**、`test:probe` **66/66**、`verify:host` 全过；`check:dsh` 扩段与回填后全绿。**真实浏览器冒烟**（只读）：页面 200、页面错误 0、启动清单含插件条目且无 `isolation` 字段；会话页撤回行 / 版本翻页器 / 编辑卡（chip 读到权限与模型）/ 撤回确认面板（preview 返回文件清单）全部正常，未点确认。镜像 13 源 11 份相同、2 份差异（09 / 11，AgentLoop 与 View 焦点，不落消费面）。核验记录归口 [upgrade-assessments/dsh-0.2.3-alpha.3.md](./upgrade-assessments/dsh-0.2.3-alpha.3.md)。
+>
+> **alpha.3 复核与残留收口（2026-11-29）**：① **撤回确认全链活体回归通过**（专用冒烟工作区 `D:\tmp\recall-h0`，dsh 0.2.3-alpha.3 + 2.6.6）：首条消息仅回退文件的支路符合预期；第二条消息确认后文件恢复、安全快照 `snap-pre-rollback-*` 落盘、原会话归档、fork 子会话继承标题、草稿回填原文、翻页器 `‹ 2/2 ›`、lineage 新增一条边、队列槽位为空。过程中确认既有护栏：回合进行中点撤回会被 `AGENT_BUSY` 挡住（需先停止）。② **`check:dsh` 盲区已修**：新增 `findDshBundledVersion`，peer 同时校验 profile 副本与 dsh 实装树内副本（前者可能被 pnpm 自动装的旧副本掩盖），越界判红、两份不同但均在范围内只提示；本机已能报出 schemastery `3.20.0-alpha.2 / 3.19.0`，补 4 例单测（单测 **643**）。③ **`npm run check:react19` 落地**：临时目录装 React 19 跑 `tsc` + 组件测试，内置 `react.version` 探针防别名假绿，离线按跳过处理；I50 的复查动作改为跑这条门禁。④ `package-lock.json` 根 peer 段与 `package.json` 逐字同步（脚本断言）。⑤ Node 升级到 **24.22.3**（满足 alpha.2 起的环境要求），升级后宿主与门禁正常。⑥ 基线实装树（1222 MB）与 npm 残留临时目录已删。核验文档 [upgrade-assessments/dsh-0.2.3-alpha.3.md](./upgrade-assessments/dsh-0.2.3-alpha.3.md) 已同步（§2.3 新增全链回归）。
+>
+> **0.2.3-alpha.1 核验（2026-11-22）——功能零破坏、零改码；兼容声明须扩段（已实装）**：
+> **版本链路**：`0.2.2-rc.3`(11-17) → `0.2.3-alpha.1`(11-22)，跨过未核验的 `0.2.2-rc.4` / `rc.5`，为三版合并增量。release notes 75 条（9 新增 / 19 优化 / 23 修复 / 24 其他，29 位贡献者）。
+> **核验方式**：release notes 逐条筛查 + 消费面 `.d.ts` / 实现字面量逐项核对 + 门禁实跑 + 镜像 13 源重拉；**未做两棵实装树逐文件哈希**（就地覆盖升级、基线树已不在），证据边界见 [upgrade-assessments/dsh-0.2.3-alpha.1.md](./upgrade-assessments/dsh-0.2.3-alpha.1.md) §2.3。
+> **唯一直指主链路的条目是 fork 的 `parentSource`，核查为零影响**：变更是持久化层内部 seam（`SessionPersistence.create(header, { parentSource: { sessionId, endSeq, events } })`），调用方是 Host 的 fork 实现、它按 `atSeq` 边界自建 `seed` 与 `parentSource`（`dsh-api-session-controller/lib/index.js:861-872`）；对外 `ISessions.fork({ sessionId, atSeq?, increaseTitle?, onCreated?, allowMigration? })` 逐字未变，`buildForkSeed` 切点未变，探针「fork 签名」「切点语义」两组全绿。
+> **会话状态迁包不触插件**：新包 `dsh-client-ui-session-status` 承接 `UiSessionStatus` / `SessionReadModel` / `SessionStatusService`，官方要求「读会话状态的插件在 `inject` 声明」；插件不读忙碌/未读状态，`inject` 仍为 `slots` / `sessions` / `workspaces` / `uiWorkspace` / `timer`，五个服务在 alpha.1 全部在位（I37 / I10 照旧成立）。
+> **客户端产物与样式改动不触插件**：`DynamicCordisStyles` 与 `evaluateClientHalf(..., styles)` 只服务**动态插件 runner**；官方 bundle 仍以 `__ModuleLoader__.load({id, factory})` 首行注册，与本插件产物形态一致；插件 CSS 只用自建 `.dsh-recall-*` 类名与 `--dsw-*` 令牌、零处引用官方类名；编辑卡依赖的四个官方 DOM 标记（`data-composer-card` / `data-slot`（含 `conversation.input.permission` / `.model`）/ `data-turn-tail` / `data-chat-anchor-key`）在新版客户端产物中均有命中。
+> **peer 扩段（本轮唯一必改项）**：`>=0.2.2-alpha.1 <0.3.0` 在 npm 的严格 prerelease 门槛下放行不了 `0.2.3-alpha.1`（`semver.satisfies(v, r)` 为 false，加 `includePrerelease: true` 才 true）；官方启动门禁 `dsh-app-boot` 的 `unmetRequirements` 用的正是 `includePrerelease: true`，所以门禁放行、`npm install` 侧报 peer 不满足。六条 `dsh-*` 已追加 `|| >=0.2.3-alpha.1 <0.3.0`，`dshReleases` 补 `0.2.3-alpha.1`。
+> **观察项 ① 落地为修复——快照根跟随会话当前目录（新不变量）**：`enter_worktree` / `exit_worktree` 经 `ctx.workingDirectory.set` 提交 `workspace-root/change`，`session.header.cwd` 是**不可变的原项目**（`dsh-working-directory/lib/types/index.d.ts` 明写）。插件此前只读 header，工作树里的消息会把原检出快照进 store。现在 `rt.resolveRoot` 优先 `workingDirectory.get(session)`（纯内存读）、服务缺席/抛错回落 header.cwd；`agentBusy` 的跨会话同目录比对同步改用现值。探针钉三处：`get(session: Session): string`、`event.type === "workspace-root/change" ? event.data.cwd : state`（projection apply 判据）、「immutable Session header retains the original project」注释。残留：重启后会话未 live 时只能按持久化 header 解析。
+> **阻塞（上游缺陷，非插件缺陷）**：`dsh@0.2.3-alpha.1` 装上后 CLI 无法启动——`dsh-app-boot` 从 `@deepseek-ai/cordis-plugin-loader` 导入 `EntryValidationError` / `formatIssues` / `relocate` / `validateOptions`，而唯一满足 peer `~1.1.0` 的发布版 1.1.0 四个都无（`npm pack` 双向复核 tarball）。故本轮**没有**活体回归，`dist-tags` 也仍是 `latest/next = 0.2.2-rc.5`。
+> **门禁（alpha.1 实装）**：`typecheck`、单测 **639**、client **143**、`test:probe` **66/66**、`verify:host` 全过（inject=shell,sessions,agents、端点 13 项）；`check:dsh` 扩段与文档回填后全绿（cordis `4.1.0` / schemastery `3.19.0` 在范围内）。镜像 13 源 4 份差异（01 新增链接、09 的 fork 配方改为 `source` + 系统提示词增量段、12 文档链接、13 新增 Forge 评审扩展），均不落消费面。核验记录归口 [upgrade-assessments/dsh-0.2.3-alpha.1.md](./upgrade-assessments/dsh-0.2.3-alpha.1.md)。
+>
 > **0.2.2-rc.3 核验（2026-11-17）——零破坏、零改码（已实装）**：
 > **版本链路**：`0.2.2-rc.2`(11-12) → `rc.3`，单版增量。release notes 仅 2 条（1 新增 + 1 修复）。
 > **核验方式**：release notes 逐条筛查 + **两棵实装树逐文件 SHA256**（排除 `*.map`）+ 消费点 `.d.ts`/实现逐行 diff + 门禁实跑 + 镜像 13 源重拉。
@@ -1781,6 +1805,51 @@
   组合（`pwsh-sandbox` 下应为 `workspace-write`，但请求仍走 unconfined 分支）；②宿主进程自身的
   令牌/完整性级别（`whoami /groups`、进程 integrity level）。若确认是宿主级封装无差别拦截，
   这属上游设计面，插件侧只保留「探测 + 降级 + `storeRoot`」三件套。
+
+
+### I50 客户端 React 由宿主模块表提供；0.2.3-alpha.2 起是 React 19（官方不再支持 React 18）
+
+- **依赖的官方行为**：插件 client 产物把 `react` 标记 external，factory 的 `require('react')` 从 Web 外壳
+  的静态模块表取（`dsh-client-ui-renderer/README.zh.md`「React、React DOM 与 Cordis 通过 Web 外壳的静态
+  模块表保持同一浏览器身份」）。≤0.2.3-alpha.1 提供 React 18.3；≥0.2.3-alpha.2 提供 React 19.3，
+  DSH 各包按 `@types/react` 19.3 编译（官方升级指南 `react-19-client-runtime`）。
+- **插件对策**：不自带 React 副本（自带 18 副本的元素在 19 下无法渲染）；不使用 19 已移除的 API
+  （`ReactDOM.render` / `findDOMNode` / `unmountComponentAtNode` / `react-dom/test-utils` / 字符串 ref /
+  旧 context / 函数组件 `defaultProps`·`propTypes`）；不踩 19 的类型坑（无参 `useRef<T>()`、全局 `JSX`
+  命名空间、`element.ref`）。hooks 用法全是带依赖数组的常规形态。
+- **核验手法（0.2.3-alpha.3 实证，已脚本化）**：外壳 `assets/index-*.js` 的版本串为 `19.3.1`；临时目录装
+  `react@19.3.1` + `@types/react@19.3.3`，`paths` 指过去跑 `tsc`（0 错误），vitest `resolve.alias`
+  指过去跑组件测试（143/143），并用「别名指向不存在的文件即解析失败」做反向对照。同一套手法固化为
+  `npm run check:react19`（`scripts/check-react19.mjs`，临时目录缓存依赖、不动仓库依赖与 lockfile；
+  内置一个只断言 `react.version` 以 `19` 开头的探针，别名若失效会先红——防止在 React 18 上跑出假绿；
+  装包失败按「跳过」处理，离线机器不变红）。
+- **失效症状**：控制台出现 `Uncaught Error: ... is not a function`（如 `ReactDOM.render`）或元素不渲染、
+  React 报「invalid element type」；类型检查在 React 19 类型下报 `useRef` / `JSX` 相关错误。
+- **复查动作**：升级后先看外壳资源里的 React 版本串；跑 `npm run check:react19`（仓库开发依赖仍是
+  React 18，CI 只验证 18 线，19 线靠这条按需门禁）；新增 client 代码若用到 ref / `FC` 返回类型 /
+  `ReactNode` 之外的类型，在 19 类型下单独核一遍。
+
+### I51 slot 渲染包裹层与按包隔离：插件样式和 DOM 查询不依赖官方 DOM 的层级
+
+- **依赖的官方行为（0.2.3-alpha.2 起）**：① list 槽的每个胜出组件外面有一个 `[data-slot-item]` 行根
+  （`only` 只选一个 `id` 时也一样）；② hoc 层转发 `children` 的位置有一个 `[data-slot-children="key"]`
+  元素，属性值是向该层提供 children 的 slot 名；③ Component Factory 的输出外面有
+  `[data-slot-factory="Name"]` 根，显式选中的局部组件有 `[data-slot-factory-children="Name:slot"]`。
+  三类包裹层都是 `display: contents`，没有布局盒，但参与 DOM 查询与 CSS 选择器匹配。
+  另有按包隔离的测试开关：Loader 条目上设 `__unstable_enable_client_isolation: style | script |
+  scriptandstyle`（缺省不隔离）；`script` 让包在专属 iframe 的 Realm 执行，`style` 把包的样式表包进 `@scope`。
+- **插件对策**：`src/client/css.ts` 不写任何跨官方 DOM 的 `>` / `+` / `~` 组合器，唯一涉及官方 DOM 的规则
+  `body:has(.dsh-recall-row[data-editing="true"]) [data-composer-dock]` 是后代选择器；DOM 查询只用
+  `closest('[data-turn-tail]')`、`querySelectorAll('[data-chat-anchor-key]')` 与
+  `card.querySelector('[data-slot="…"]')` 后读 `innerText`，对多一层 `display: contents` 的祖先不敏感。
+  **不对本插件开启隔离**：`script` 下 `document.querySelector('[data-composer-card]')` 查的是 iframe 的
+  文档，编辑卡只读 chip 会读空；`style` 下依赖根元素以外祖先的 `body:has(…)` 规则失效。
+- **失效症状**：版本翻页器判断「是否最后一轮」失准（找不到 turn-tail）；编辑卡的权限 / 模型 chip 为空；
+  编辑态下底部统计 dock 不再隐藏。
+- **复查动作**：升级后 grep 官方源码确认 `data-turn-tail` / `data-chat-anchor-key` / `data-composer-card` /
+  `conversation.input.permission` / `conversation.input.model` / `data-composer-dock` 仍存在；在真实页面
+  打开一次编辑卡确认 chip 有值；新增涉及官方 DOM 的样式时只写后代选择器。官方若把隔离改成默认开启，
+  按其迁移指南处理（把状态标到插件自己的内容上，不从主文档查 composer）。
 
 
 ## 与 E1 verify-host 的对应关系

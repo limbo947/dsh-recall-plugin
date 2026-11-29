@@ -2,9 +2,9 @@
 
 > 用途：dsh 插件开发相关官方文档的本地副本，改代码前优先查这里，避免每次联网翻文档。
 >
-> 归档日期：2026-11-17，对应 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 仓库 `dsh-v0.2.2-rc.3` tag `docs/` 目录（raw.githubusercontent 按 tag 拉取；直连可用，无需代理）。
+> 归档日期：2026-11-28，对应 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 仓库 `dsh-v0.2.3-alpha.3` tag `docs/` 目录（raw.githubusercontent 按 tag 拉取；直连可用，无需代理）。
 >
-> 归档 dsh 版本：0.2.2-rc.3（`npm run check:dsh` 的漂移比对基准；重拉镜像后同步更新本字段，见下方「更新方式」）
+> 归档 dsh 版本：0.2.3-alpha.3（`npm run check:dsh` 的漂移比对基准；重拉镜像后同步更新本字段，见下方「更新方式」）
 >
 > 在线站点：https://deepseek-harness.github.io/deepseek-harness/ ｜ 每份文件头部都带「来源」注释，可溯回官方原文。
 
@@ -147,3 +147,11 @@ iwr -UseBasicParsing 'https://raw.githubusercontent.com/deepseek-ai/deepseek-har
 > ② `09-architecture.md`（+14 B / +2 行，三处）：事件域导语由「事件就是扩展点，而选对事件域是大多数改动的第一个决定」改为「事件在三个域内提供扩展点」；AgentLoop 段补「关闭时即使队列清理失败，也会取消并等待当前工作，再释放资源」并新增「Subagent Activation 拥有运行时树成员关系」；Agent Teams 段由「实验性 Agent Teams…持久 roster、任务状态和直接 inbox 消息协作」改为「Agent Teams 在根 Session 开启后提供任务策略和共享任务板」——对应本版 AgentTeam 统一具名子代理与 AgentLoop 关停顺序修复；
 > ③ `11-cookbook-conversation-node.md`（+678 B / +4 行）：Window 更新路径表新增「增量 flush 失败 → 回到已加载完整窗口重建并替换每个 active view，抛 `rebuilt: true` 的 `ConversationUpdateError`」行与不变量第 9 条，另补 `<a id="window-update-paths">` 锚点——对应本版「聊天更新出错后历史加载与新消息持续卡住」修复。
 > 本轮 Node fetch 直连（个别文件需 1–2 次重试），13/13 齐，无需代理；覆盖上述 3 份镜像，其余 10 份未动。评估记录见 [upgrade-assessments/dsh-0.2.2-rc.2.md](../upgrade-assessments/dsh-0.2.2-rc.2.md)。
+>
+> 2026-11-28 十四次重拉（`dsh-v0.2.3-alpha.1` → `dsh-v0.2.3-alpha.3`，跨 alpha.2）：13 源中 **11 份逐字节相同、2 份有差异**（归一化 CRLF 后比较；Node fetch 直连一次成功，13/13 齐）。
+> 两处都落在 AgentLoop / 会话视图内部，**不落插件消费面**（插件不组装提示词、不注册工具、不注册 View）：
+> ① `09-architecture.md`（18762 → 18774 B，180 → 178 行）：AgentLoop 改为在组装前同时捕获 Session 模型选择与该 Agent 的 `ToolStep`（重试保留两者），对应工具扩展接口改为 Native/PTC 注册表；
+> `inbox` 投影的描述由「待处理输入在没有活跃 Agent 时仍可读取」改为「记录队列和为尚未开启的步骤领取的消息，独立于 Agent 生命周期」（对应「步骤开始前非预期异常可能导致待处理消息丢失」的修复）；
+> 末尾独立的 `ctx.tools.execute()` 一句并入「工具流水线」链接的括注。
+> ② `11-cookbook-conversation-node.md`（24351 → 24661 B，仅第 28 行）：View Definition 的焦点声明由单一的 `toolCallFocus(callId)` 改为在 `accepts` 中列出接受的焦点类型（`tool-call` / `request`），shell 发送带 `kind` 的 `ConversationFocus`，插件可经声明合并向 `ConversationFocusMap` 加类型——对应「从重试记录直接打开对应请求的轨迹」。
+> 覆盖上述 2 份镜像，其余 11 份未动。评估记录见 [upgrade-assessments/dsh-0.2.3-alpha.3.md](../upgrade-assessments/dsh-0.2.3-alpha.3.md)。

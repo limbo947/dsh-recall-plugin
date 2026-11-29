@@ -216,6 +216,31 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
     })
   })
 
+  describe('workingDirectory 服务（0.2.3 起会话目录可移动：enter_worktree 观察项）', () => {
+    // 官方把会话目录从 header 拆了出来：`header.cwd` 是不可变的原项目，移动只经
+    // ctx.workingDirectory.set 提交 `workspace-root/change`，现值在该服务的
+    // projection 里。插件按 get(session) 解析快照根——跟着它才知道用户正在哪棵树
+    // 里干活。三处任一变即红：读取入口、事件名（projection 的 apply 判据，它一改
+    // 会话移动就不再反映到现值）、header 的不可变语义（官方若改回写 header，本
+    // 探针红，插件回落 header.cwd 的分支需要重新评估）。
+    const p = 'dsh-working-directory'
+    const types = '/lib/types/index.d.ts'
+    const impl = '/lib/index.js'
+    const guard = () => has(p, types) && has(p, impl)
+
+    probeIf(guard)('get(session): string 仍是对外读取入口（插件据此解析快照根）', () => {
+      expect(read(p, types)).toMatch(/get\(session: Session\): string;/)
+    })
+
+    probeIf(guard)('目录移动只记 workspace-root/change（projection apply 判据不变）', () => {
+      expect(read(p, impl)).toMatch(/event\.type === "workspace-root\/change" \? event\.data\.cwd : state/)
+    })
+
+    probeIf(guard)('header.cwd 仍是不可变的原项目（只跟 header 会快照错树）', () => {
+      expect(read(p, types)).toMatch(/the immutable Session header retains the original project/)
+    })
+  })
+
   describe('sessionQuery.listSessions 记录结构（1.5.2 坑钉子）', () => {
     const p = 'dsh-session-query'
     const f = '/lib/types/corpus.d.ts'

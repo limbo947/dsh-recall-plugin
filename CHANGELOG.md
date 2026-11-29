@@ -2,6 +2,28 @@
 
 本文件格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [Unreleased]
+
+### 修复
+
+- **`enter_worktree` 之后快照打错了树（dsh 0.2.3）**：官方把会话目录从 header 拆了出来——`session.header.cwd` 是不可变的**原项目**标记，`enter_worktree` / `exit_worktree` 只经 `ctx.workingDirectory.set` 提交 `workspace-root/change`，现值在该服务的 projection 里。插件此前只读 header，于是在工作树里发的消息会把**原检出目录**快照进 store：回退改写的是原检出，用户正在编辑的工作树一动不动。现在 `rt.resolveRoot` 优先取 `workingDirectory.get(session)`（纯内存读，无 IO），服务缺席或抛错回落 header.cwd；`agentBusy` 的跨会话「同工作区在跑」判定同步改用现值。**没有目录移动时两者同值，行为逐字不变**（旧版 dsh 无此服务亦如此）。`preview` / `execute` 本就按快照记录里的 `root` 定位 store，故跨根撤回仍回退到该快照所属的那棵树。残留：宿主重启后会话未 live 时只能按持久化 header 解析，工作树里的快照要等该会话打开或下一条消息后才重新可见（README「已知限制」已写明）。
+- 测试：新增 `tests/unit/store-working-directory.test.js`（7 例：现值优先 / 服务缺席 / 抛错 / 空串 / 二次移动不吃缓存 / 冷会话走持久化 header / 非授权回退不缓存）；探针补 3 条（`get(session): string` 签名、projection 的 `workspace-root/change` apply 判据、header 不可变注释）。
+
+### 兼容性
+
+- **dsh 0.2.3-alpha.1（API 面零破坏；兼容声明扩段）**：release notes 75 条里唯一直指撤回主链路的是「分支会话创建接口需同时提供完整历史与 `parentSource`」——核查为持久化层内部 seam，`sessions.fork` 公开签名与 `buildForkSeed` 切点逐字未变；会话状态迁到新包 `dsh-client-ui-session-status` 不触插件（不读会话状态）；客户端「样式由框架安装 + CSS Modules 类名变更」只作用于动态插件 runner，插件 CSS 零处引用官方类名。**六条 `dsh-*` peer 追加 `>=0.2.3-alpha.1 <0.3.0` 段**：npm 的 prerelease 门槛放行不了同线新 tuple，而官方启动门禁因 `includePrerelease: true` 会放行——两侧判据不一致，不扩段只会在 `npm install` 侧报 peer 不满足。核验见 [docs/upgrade-assessments/dsh-0.2.3-alpha.1.md](docs/upgrade-assessments/dsh-0.2.3-alpha.1.md)，`dshReleases` 台账、契约文档与 README 双语已同步。
+- **dsh 0.2.3-alpha.3（零破坏、零改码；兼容声明扩段）**：宿主客户端从 React 18.3 换到 **React 19.3**（官方不再支持 18）——插件本就把 `react` 交给宿主模块表提供、未用任何已移除 API，在 `@types/react` 19.3 下类型检查 0 错误、React 19.3.1 下组件测试 143/143、真实页面渲染正常。slot 渲染新增三类包裹层与按包隔离开关，均不影响插件：样式与 DOM 查询不依赖官方 DOM 的层级，隔离缺省关闭、也不应对本插件开启。`sessions.fork` 只多了可选的 `origin?: 'side'`（插件不传，Host 切点未变）。**两条 peer 越界须扩段**：cordis 追加 `>=4.2.0-alpha.1 <4.3.0`、schemastery 追加 `>=3.20.0-alpha.1 <3.21.0`（prerelease 线，npm 侧不会自动放行）；`react` peer 补 `^19.3.1`。**环境要求**：0.2.3-alpha.2 起 dsh 要求 Node `^24.22.3 || >=26.13.1`（本机已由 24.14.1 升级到 24.22.3；低于该线的机器 `npm install` 会告警、实测仍可启动，但官方不再支持）。核验见 [docs/upgrade-assessments/dsh-0.2.3-alpha.3.md](docs/upgrade-assessments/dsh-0.2.3-alpha.3.md)，`dshReleases` 台账、契约文档与镜像索引已同步。
+
+### 工程
+
+- **`check:dsh` 补上「dsh 实装树内副本」校验**：npm 模式的 profile 里 pnpm 会按旧 peer 范围自动装一整套嵌套副本，`findPackageVersion` 取第一个命中即返回，于是宿主已升到新线、范围没跟上的越界会被 profile 副本掩盖（0.2.3-alpha.3 的 schemastery 就是这样：profile 3.19.0 命中，dsh 树 3.20.0-alpha.2 越界未报）。现在额外暴露 `findDshBundledVersion`，报告层对每个 peer 同时校验两份——bundled 越界判红并提示扩段，两份不同但均在范围内只输出一行差异提示；新增 4 例单测（越界 / 差异提示 / 相同不吭声 / 老形状兼容），单测合计 **643**。
+- **新增 `npm run check:react19`**：把「临时目录装 React 19 跑类型检查与组件测试」固化成门禁（`scripts/check-react19.mjs`）——不动仓库依赖与 lockfile，临时目录缓存依赖；内置一个只断言运行时 `react.version` 以 `19` 开头的探针，别名若失效会先红（否则主测试会在 React 18 下跑出假绿）；装包失败按跳过处理，离线机器不变红。CI 仍只跑 React 18 线，19 线由这条门禁按需覆盖。
+- **`package-lock.json` 根条目的 `peerDependencies` 与 `package.json` 同步**（含 `peerDependenciesMeta`）：此前多个轮次只改 `package.json`，锁文件根条目一直停在 `^4.0.1` / `>=0.2.0-rc.1 <0.2.1` 一类旧值。CI 的 `npm ci --legacy-peer-deps` 不校验它，属可读性/一致性修复。
+
+### 已知问题
+
+- **dsh 0.2.3-alpha.1 上游包装损坏、CLI 无法启动**：`dsh-app-boot@0.2.3-alpha.1` 从 `@deepseek-ai/cordis-plugin-loader` 导入 `EntryValidationError` / `formatIssues` / `relocate` / `validateOptions`，而唯一满足其 peer `~1.1.0` 的发布版 1.1.0 四个都不存在（`npm pack` 取 registry tarball 双向复核），`dsh` 启动即 `SyntaxError: ... does not provide an export named 'EntryValidationError'`。不是插件缺陷、插件侧无从绕过；`dist-tags` 仍是 `latest/next = 0.2.2-rc.5`。日常请停在 `0.2.2-rc.5`，等上游补发 loader 后按 [冒烟清单](docs/plans/completed/smoke-checklist-records.md) 补跑撤回全链。**0.2.3-alpha.3 已解除**：loader 补齐了那四个导出，宿主可正常启动；先行补了一轮真实浏览器的只读冒烟（撤回行 / 版本翻页器 / 编辑卡 / 撤回确认面板均正常），2026-11-29 又在专用冒烟会话上跑通**确认回退全链**（文件回退 / 安全快照 / 归档 / fork 继承标题 / 草稿回填 / 版本翻页器 / lineage / 队列为空）。
+
 ## [2.6.8] - 2026-11-17
 
 ### 修复

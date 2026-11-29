@@ -97,14 +97,15 @@ DSH 消息撤回插件：在用户消息气泡旁加「撤回」按钮，把**�
 
 | 命令                      | 作用                                                                                                                      | 何时跑                                |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
-| `npm test`              | vitest 纯逻辑单测（tests/unit，50 文件 632 例，无 DSH 依赖，CI 同跑）                                                                           | 改任何逻辑后                             |
+| `npm test`              | vitest 纯逻辑单测（tests/unit，51 文件 643 例，无 DSH 依赖，CI 同跑）                                                                           | 改任何逻辑后                             |
 | `npm run test:client`   | client 组件测试（tests/client，12 文件 143 例；vitest + jsdom 独立配置，stub fetch/服务驱动，含 i18n 双语链路，CI 同跑）                                            | 改 client UI 后                        |
 | `npm run typecheck`     | `tsc --noEmit` 全量类型检查（src/**/\* + tests/types/**/\* 编译期契约断言 + tests/client/**/\*；tests/unit 与 scripts/\*.mjs 不在 include 范围）                           | 改任何 src/ 后；发版前（CI 类型门禁置于单测前）       |
-| `npm run test:probe`    | 官方 API 字段探针（tests/probe，3 文件 63 例，依赖本机 dsh 安装，无 dsh 自动 skip）                                                                      | **dsh 升级后本地必跑**；新增官方 API 调用点先加探针条目 |
+| `npm run test:probe`    | 官方 API 字段探针（tests/probe，3 文件 66 例，依赖本机 dsh 安装，无 dsh 自动 skip）                                                                      | **dsh 升级后本地必跑**；新增官方 API 调用点先加探针条目 |
 | `npm run verify:host`   | 装配门禁（inject 声明/端点注册/Config schema/settings 接入/卸载清零）                                                                     | 改 inject/端点/装配后；发版前                |
 | `npm run build`         | host+client 全量打包：build-host.mjs 逐文件转译 src/host/ 17 产物 → lib/ + build-client.mjs 打包 src/client/ → lib/client.js（含产物格式断言） | 改任何 src/ 后必跑（CI 新鲜度门禁拦漏跑）          |
-| `npm run check:dsh`     | dsh 版本巡检（本地 dsh vs docs/reference 镜像 + dsh-contract 契约文档、npm 最新 vs peer 范围；「npm 最新」取 `dist-tags` 的 latest/next 较新者——rc 线发在 next 上）                                                  | 发布前；dsh 升级后                        |
+| `npm run check:dsh`     | dsh 版本巡检（本地 dsh vs docs/reference 镜像 + dsh-contract 契约文档、npm 最新 vs peer 范围；「npm 最新」取 `dist-tags` 的 latest/next 较新者——rc 线发在 next 上；peer 同时校验 profile 副本与 **dsh 安装树内的副本**）                                                  | 发布前；dsh 升级后                        |
 | `npm run check:upgrade` | dsh 升级一键核验门禁：串联 check:dsh + test:probe + verify:host，输出后提示在 compat-audit.md 头部追加核验记录                                    | **dsh 升级后必跑**（替代手动三步）              |
+| `npm run check:react19` | React 19 线核验：临时目录装 `react@19` + `@types/react@19`（不动仓库依赖），跑 `tsc` + client 组件测试，并用探针断言运行时确实是 19；装包失败按跳过处理 | **dsh 升级后**；改 client 代码或升级 client 依赖后（CI 只验证 React 18 线）    |
 
 CI（GitHub Actions）：`npm ci --legacy-peer-deps` + 类型门禁（typecheck）+ 单测 + client 组件测试 + 产物新鲜度统一门禁（`npm run build && git diff --exit-code lib/`）；探针与 verify:host 依赖本机 dsh，不进 CI。
 
@@ -133,7 +134,7 @@ CI（GitHub Actions）：`npm ci --legacy-peer-deps` + 类型门禁（typecheck�
 
 * 发布前重点复核：#3 无新硬编码、#4 patch 默认值语义、#5 HMR 假设、#8 新增官方 API 调用点的字段已核验。
 
-漂移控制：每 release 周期按 `docs/reference/README.md` 重拉镜像（重拉后同步更新该文件「归档日期」与「归档 dsh 版本」字段），变化同步进本清单、[docs/compat-audit.md](docs/compat-audit.md) 台账与「已知坑」；发布前跑 `npm run check:dsh` 做版本巡检——本地 dsh 与镜像漂移、peer 范围越界都会输出提醒。**dsh 升级后跑 `npm run check:upgrade`（串联三层门禁）并按 compat-audit 台账 I1-I49 定点复查**，替代全文重读「已知坑」。判断「有没有新版」别看 `npm view @deepseek-ai/dsh version`——它只读 `latest`，而官方 rc 线发在 `next` 上（`latest` 通常落后一版）；要读 `dist-tags`，`check:dsh` 已按两标签取较新者并注明依据。两棵实装树做逐字节对比时先排除 `*.map`，并对客户端产物核对 `__ModuleLoader__.load({id, factory})` 首行——0.2.2-rc.2 起官方把多数 `client.js` 压成单行，不排除这两类噪声会让漂移清单失真。
+漂移控制：每 release 周期按 `docs/reference/README.md` 重拉镜像（重拉后同步更新该文件「归档日期」与「归档 dsh 版本」字段），变化同步进本清单、[docs/compat-audit.md](docs/compat-audit.md) 台账与「已知坑」；发布前跑 `npm run check:dsh` 做版本巡检——本地 dsh 与镜像漂移、peer 范围越界都会输出提醒。**dsh 升级后跑 `npm run check:upgrade`（串联三层门禁）并按 compat-audit 台账 I1-I51 定点复查**，替代全文重读「已知坑」。**升级后优先读官方随包的分主题升级指南** `node_modules/@deepseek-ai/dsh/docs/upgrade-guide/<版本>/<主题>/guide.zh.md`（0.2.3-alpha.2 起；按「变更 / 迁移」分节，比 release notes 的一句概述精确得多——alpha.3 的 React 19、三类 slot 包裹层、Node 要求都出自这里），再对照 release notes 里没进指南的条目。判断「有没有新版」别看 `npm view @deepseek-ai/dsh version`——它只读 `latest`，而官方 rc 线发在 `next` 上（`latest` 通常落后一版）；要读 `dist-tags`，`check:dsh` 已按两标签取较新者并注明依据。两棵实装树做逐字节对比时先排除 `*.map`，并对客户端产物核对 `__ModuleLoader__.load({id, factory})` 首行——0.2.2-rc.2 起官方把多数 `client.js` 压成单行，不排除这两类噪声会让漂移清单失真。
 
 ## 关键设计决策（为什么这样写）
 
@@ -225,7 +226,7 @@ CI（GitHub Actions）：`npm ci --legacy-peer-deps` + 类型门禁（typecheck�
 
 > 细节（依赖的官方行为 / 出处 / 探针·单测 / 失效症状 / 复查动作）全部住在
 > [docs/compat-audit.md](docs/compat-audit.md) 的「子系统 × 不变量 × 探针」矩阵
-> （I1-I49），这里只留一行一条索引；dsh 升级后的定点复查流程见上文「漂移控制」。
+> （I1-I51），这里只留一行一条索引；dsh 升级后的定点复查流程见上文「漂移控制」。
 
 * I1 chat.node keyed slot：负值 priority + 冲突递减重试；key 覆盖 `['user','steering']`。
 
@@ -321,3 +322,5 @@ CI（GitHub Actions）：`npm ci --legacy-peer-deps` + 类型门禁（typecheck�
 * I49 预热剪枝只看「磁盘上有没有 store 目录」，且必须**零 shell 进程**（issue #24 遗留项）：从没建过库的工作区（误开过、零消息的空会话）不预热——它没有任何东西可加载，却要付 `resolveStore + git init + rebuildOrphans` 整条进程链。判据走纯 Node fs（本机实测单次 pwsh spawn ≈ 234ms，为剪枝起进程就把省下的开销原样还回去）：候选 home 容器按三档回退同式枚举（`$DSH_HOME` → `~/.dsh` → I24 旧位 `~/`）逐个 stat，再按 `<容器>/<SHA256(root)>` 与项目内 `.dsh-recall-snapshots` 判存在。三条纪律：① 归一化必须与 `resolveRoot` 的尾部处理逐字一致（含 win32 盘根补 `\`），否则哈希算错会把「其实有库」判成没有；② 非 ENOENT 错误（权限/IO）＝「探不清」→ fail-open 全量预热，宁可多预热也不能凭猜剪掉存量工作区；③ 配了 `storeRoot` 不剪枝（换根搬迁挂在 `resolveStore` 上，预热是它唯一的启动期触发点）。跳过是安全的：首条消息的快照链自己建库，`loadIndex` 与 intent journal 的 `recover` 都挂在那条链上，`init` 端点与预热共享 `ensureRootReady`。
 
 * I48 `danger-full-access` 是**请求值不是运行时保证**（issue #36）：Windows 沙箱（restricted token）下 home 目录存在、ACL 干净，却一个子项都建不出来——旧判据 `New-Item -Force`/`mkdir -p` 对已存在目录是空操作，降级永不触发。存储位置只由 `storeProbeScript` 真写探测（落删临时项 + `REPO YES|NO`）决定；`ensureGit` 失败且 home store 无仓库时再兜一次换 store；`storeRoot` 配置是用户的显式改道出口——`syncStoreBase` 按「上次判定所用的根」比对，改配置即失效 stores/容器缓存（`Object.assign` 就地更新，不失效会一直服务到重启）；新根为空库时 `adoptHomeStore` 把 home 下同工作区整仓搬来（含 `lineage.json`）。**执行器层其实放行**（源码取证：`dsh-pwsh-sandbox@0.2.2-rc.1` 的 `execute()` 遇 `danger-full-access` 直接 `super.execute`、不调 `confine()`），所以现场拒写来自宿主进程自身的令牌/封装而非该请求——插件侧因此只保留「探测 + 降级 + `storeRoot`」，不去猜上游策略（见 docs/compat-audit.md I48）。
+* I50 客户端 React 由宿主模块表提供，**0.2.3-alpha.2 起是 React 19**（官方不再支持 18，外壳资源版本串 `19.3.1`）：client 产物必须把 `react` 保持 external、不得自带副本；禁用 19 已移除的 API（`ReactDOM.render` / `findDOMNode` / `unmountComponentAtNode` / `react-dom/test-utils` / 字符串 ref / 旧 context / 函数组件 `defaultProps`·`propTypes`）与类型坑（无参 `useRef<T>()`、全局 `JSX`、`element.ref`）。仓库开发依赖仍是 React 18（CI 只验证 18 线），升级后按 I50 的「核验手法」在 React 19 类型与运行时下各跑一遍。
+* I51 slot 渲染包裹层与按包隔离（0.2.3-alpha.2 起）：list 条目有 `[data-slot-item]` 行根、hoc 层 children 有 `[data-slot-children]`、Component Factory 有 `[data-slot-factory]`，都是 `display: contents` 但参与选择器匹配——**client 样式不写跨官方 DOM 的 `>` / `+` / `~` 组合器，DOM 查询只用 `closest` / 后代查询 / 文本读取**。隔离由 Loader 条目的 `__unstable_enable_client_isolation` 按包开启、缺省关闭：`script` 会让 `document.querySelector('[data-composer-card]')` 查到 iframe 文档（编辑卡 chip 读空），`style` 会让依赖 `body:has(…)` 的规则失效——不对本插件开启。
