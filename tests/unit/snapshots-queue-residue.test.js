@@ -86,6 +86,19 @@ describe('resolveStaleQueueItemIds（工厂侧读取顺序）', () => {
     expect(await snaps.resolveStaleQueueItemIds('s1', 93)).toEqual(['m1'])
   })
 
+  it('live 会话只有 readEvents() → 异步读取仍可扫窗口，不碰 sessionQuery', async () => {
+    let queried = false
+    const snaps = makeSnaps({
+      sessions: { get: () => ({ id: 's1', readEvents: async () => EVENTS }) },
+      query: {
+        readSession: async () => { queried = true; return { events: EVENTS } },
+        observeSession: async () => { queried = true; return { events: EVENTS } },
+      },
+    })
+    expect(await snaps.resolveStaleQueueItemIds('s1', 93)).toEqual(['m1'])
+    expect(queried).toBe(false)
+  })
+
   it('会话不在册 → 先走 observeSession（restore 模式覆盖 seeded 父会话）', async () => {
     const order = []
     const snaps = makeSnaps({

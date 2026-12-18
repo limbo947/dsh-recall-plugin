@@ -12,6 +12,46 @@
 
 import type { SessionEvent, Session } from '../types/dsh-contract.js'
 
+// 读 live 会话内存事件的公共形态：0.3.0-rc.4 起 Session 无 events 字段，只留
+// snapshotEvents()（同步、已废弃）与 readEvents()（异步）。同步快路先探
+// snapshotEvents() 与旧版 events；异步调用链在同步面缺席时再等 readEvents()。
+// 都拿不到返回 null，调用方据此落磁盘/sessionQuery 降级链。
+export interface LiveEventSource {
+  snapshotEvents?(): readonly SessionEvent[]
+  readEvents?(): Promise<readonly SessionEvent[]>
+  events?: readonly SessionEvent[]
+}
+
+export function liveEventsOf(live: LiveEventSource | undefined): readonly SessionEvent[] | null {
+  if (!live) return null
+  if (typeof live.snapshotEvents === 'function') {
+    try {
+      const events = live.snapshotEvents()
+      if (Array.isArray(events)) return events
+    } catch (error) { /* 读取失败落旧字段与调用方降级链 */ }
+  }
+  return Array.isArray(live.events) ? live.events : null
+}
+
+export async function readLiveEventsOf(live: LiveEventSource | undefined): Promise<readonly SessionEvent[] | null> {
+  const sync = liveEventsOf(live)
+  if (sync) return sync
+  if (live && typeof live.readEvents === 'function') {
+    try {
+      const events = await live.readEvents()
+      if (Array.isArray(events)) return events
+    } catch (error) { /* 读取失败落调用方降级链 */ }
+  }
+  return null
+}
+
+// 会话来源过滤：仅子智能体会话不拍快照（其消息是父会话的子链，不是用户对话）。
+// side（侧栏对话）与 rewind（官方 rewind 插件已移除，既有会话按官方说明继续作为
+// 普通会话读取）都照常拍快照——除非官方未来把 rewind 改为非普通会话语义。
+export function shouldSnapshotSessionOrigin(origin: unknown): boolean {
+  return origin !== 'subagent'
+}
+
 // 工厂 ctx 依赖面最小组化：本工厂只消费 sessions.get（live 快查），
 // sessionQuery 冷读由 routes-manage 侧显式取用，不在此声明
 export interface SessionInfoCtx {
@@ -58,17 +98,6 @@ export function createSessionInfo(ctx: SessionInfoCtx): SessionInfoApi {
   const sessionTitles = new Map()
   // 消息文本缓存：null 也缓存（避免无文本消息每次刷新重复解压冷日志）
   const messageTexts = new Map()
-
-  // 0.3.0-rc.4 起 Session 不再有 events 字段，只保留 snapshotEvents()；旧版
-  // 只认 events。两条都探，拿不到才落磁盘降级链。
-  function liveEventsOf(live: Session | undefined): readonly SessionEvent[] | null {
-    if (!live) return null
-    if (typeof live.snapshotEvents === 'function') {
-      const events = live.snapshotEvents()
-      if (Array.isArray(events)) return events
-    }
-    return Array.isArray(live.events) ? live.events : null
-  }
 
   function liveMessageTextFast(sessionId: string | null | undefined, messageId: string | null | undefined): string | null {
     if (!sessionId || !messageId) return null

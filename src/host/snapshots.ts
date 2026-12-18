@@ -10,6 +10,7 @@
 import * as E from './errors.js'
 import { buildFeedbackError } from './diagnostics.js'
 import { buildArtifactRootSegment } from './exclude-patterns.js'
+import { readLiveEventsOf } from './session-info.js'
 import type { Runtime, StoreInfo, SnapshotInfo } from '../types/state.js'
 import type { SnapshotFeedback, LineageEntry, IndexEntry } from '../types/payloads.js'
 import type { HostContext, SessionEvent, SessionQueryEngine } from '../types/dsh-contract.js'
@@ -260,19 +261,6 @@ export function scanStaleQueueItemIds(events: readonly SessionEvent[], cutSeq: n
     }
   }
   return out
-}
-
-// 读一个 live 会话的内存事件：0.3.0-rc.4 起会话类彻底无 events 字段、只留
-// snapshotEvents()；events 仅旧版字段。两者都探测，都拿不到返回 null——调用侧据此落磁盘降级链。
-function liveEventsOf(live: { snapshotEvents?(): readonly SessionEvent[]; events?: readonly SessionEvent[] } | undefined): readonly SessionEvent[] | null {
-  if (!live) return null
-  if (typeof live.snapshotEvents === 'function') {
-    try {
-      const events = live.snapshotEvents()
-      if (Array.isArray(events)) return events
-    } catch (error) { /* 读取失败落旧字段与磁盘降级链 */ }
-  }
-  return Array.isArray(live.events) ? live.events : null
 }
 
 // 释放 sessionQuery 观测租约。官方在租约对象上装 Symbol.dispose（prepared 缓存
@@ -1057,8 +1045,9 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
     const cacheKey = String(sessionId) + '\u0000' + String(messageId)
     if (state.cutSeqCache.has(cacheKey)) return state.cutSeqCache.get(cacheKey) || null
     let result: number | null = null
-    // 0.3.0-rc.4 起 Session 无 events 字段，统一经 liveEventsOf（snapshotEvents 优先）
-    const liveEvents = liveEventsOf(sessions.get(sessionId))
+    // 0.3.0-rc.4 起 Session 无 events 字段，统一经 readLiveEventsOf（同步
+    // snapshotEvents 优先，仅 readEvents 时异步兜底；两者皆无才落 sessionQuery）
+    const liveEvents = await readLiveEventsOf(sessions.get(sessionId))
     if (liveEvents) {
       result = scanCutSeq(liveEvents, messageId)
     } else {
@@ -1103,12 +1092,12 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
   // seeded 父会话——撤回链的父会话本身可能是上一次撤回 fork 出的子会话），
   // 最后才用 readSession（快照模式对 seeded 会话恒抛）。这里一旦返回空数组，
   // Client 侧的自动清理就永不触发，所以顺序按「内存 → restore → 磁盘」排，
-  // 且内存读取同时探 snapshotEvents()（0.1.5-rc.1 的会话对象）与 events
-  // （旧版字段）。三跳都失败才返回空数组（= 不清理），残留项可在 QueueDock
+  // 且内存读取经 readLiveEventsOf（同步 snapshotEvents() / 旧版 events 优先，
+  // 仅 readEvents() 时异步兜底）。三跳都失败才返回空数组（= 不清理），残留项可在 QueueDock
   // 手动删除，绝不阻断撤回主流程。
   async function resolveStaleQueueItemIds(sessionId: string | null, cutSeq: number | null): Promise<string[]> {
     if (!sessionId || typeof cutSeq !== 'number' || !Number.isFinite(cutSeq)) return []
-    const live = liveEventsOf(sessions.get(sessionId))
+    const live = await readLiveEventsOf(sessions.get(sessionId))
     if (live) return scanStaleQueueItemIds(live, cutSeq)
     const query = ctx.get<SessionQueryEngine>('sessionQuery')
     if (!query) return []

@@ -296,8 +296,9 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
   })
 
   describe('Session 内存事件读取面（0.3.0-rc.4 起 .events 字段移除）', () => {
-    // 新版 Session 类只留 snapshotEvents()/readEvents()；插件 live 快路（标题/
-    // 文本/切点/残留队列）依赖前者，官方若改名或删掉就必须重估读取降级链。
+    // 新版 Session 类只留 snapshotEvents()（同步、废弃）与 readEvents()（异步）；
+    // 插件同步快路读前者、异步调用链在前者缺席时等后者。探针红即迁移信号：
+    // 需把 liveTitleFast/liveMessageTextFast 改为异步或走投影。
     const p = 'dsh-session'
     const f = '/lib/types/session.d.ts'
     const guard = () => has(p, f)
@@ -635,8 +636,8 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
       expect(m[0]).toMatch(/abstract execute\(spec: ShellExecSpec\): Promise<ShellExecution>/)
       expect(m[0]).not.toMatch(/abstract run\(|abstract start\(/)
       // 0.3.0-alpha.4 起公开面新增 get program(): ShellProgram | undefined
-      // （dialect + executable）。插件行为探针仍只依赖 resolve/execute；有该字段
-      // 只是可选读取面，形状变化不构成主链路破坏，仅钉住其类型形状。
+      // （dialect + executable）。插件优先读 program.dialect，缺席/异常回落
+      // resolve/execute 行为探针（0.2.x 线兼容）；形状变化只影响快路径。
       if (/get program\(\): ShellProgram \| undefined;/.test(m[0])) {
         const types = read(p, '/lib/types/types.d.ts')
         expect(types).toMatch(/export type ShellDialect = 'bash' \| 'pwsh';/)

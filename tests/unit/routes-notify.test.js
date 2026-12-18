@@ -30,8 +30,10 @@ function makeDeps(opts = {}) {
     enqueueFor: (_root, task) => task(), enqueueMany: (_roots, task) => task(), agentBusy: () => false,
     rescueRollback: async () => ({ ok: false, code: E.RECALL_ROLLBACK_FAILED, message: 'x' }),
     E,
-    // emitEvent 桩：opts.emitThrow 时同步抛（模拟下游广播层故障）
+    // emitEvent 桩：opts.emitThrow 时同步抛（模拟下游广播层故障）；emitAggregate
+    // 复刻 Cordis 4.2.1 ctx.emit 聚合抛 AggregateError 的形态
     emitEvent: (event, payload) => {
+      if (opts.emitAggregate) throw new AggregateError([new Error('listener boom'), new Error('second boom')], 'one or more listeners of event "dsh-recall/complete" failed')
       if (opts.emitThrow) throw new Error('emit boom')
       events.push({ event, payload })
     },
@@ -154,5 +156,18 @@ describe('notify：监听器抛错不影响端点应答（反噬防护）', () =
     await flushMicrotasks()
     expect(events).toEqual([])
     expect(errors.some((m) => m.includes('recall event emit failed'))).toBe(true)
+  })
+
+  it('AggregateError（Cordis 4.2.1 ctx.emit 聚合抛错）→ 仍恒 { ok: true }，内层监听器原因一并留痕', async () => {
+    const { deps, events, errors } = makeDeps({ emitAggregate: true })
+    const routes = createRoutesCore(deps)
+    const res = await routes.notify({ status: 'complete', sessionId: 's1', messageId: 'm1' })
+    expect(res).toEqual({ ok: true })
+    await flushMicrotasks()
+    expect(events).toEqual([])
+    const rec = errors.find((m) => m.includes('recall event emit failed'))
+    expect(rec).toContain('AggregateError')
+    expect(rec).toContain('listener boom')
+    expect(rec).toContain('second boom')
   })
 })

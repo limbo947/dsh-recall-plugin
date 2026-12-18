@@ -32,8 +32,8 @@
  *
  * 定位与 CI 语义同 test:probe：优先 DSH_ROOT，否则 %APPDATA%\npm\...\dsh；
  * 无 dsh 环境整体 skip（退出 0），不 fail。本门禁不起真 git/真会话——shell 桩
- * 应答方言探针让插件判 pwsh 留在官方通道、其余命令回空输出，只做装配层断言，
- * 不替代活体冒烟。
+ * 暴露 0.3.0-alpha.4 起的 `program: { dialect: 'pwsh' }`，插件直接读出身分走
+ * 官方通道、全程不 spawn；其余命令回空输出，只做装配层断言，不替代活体冒烟。
  */
 
 import { createRequire } from 'node:module'
@@ -63,11 +63,6 @@ const { Context } = requireFromDsh('@deepseek-ai/cordis')
 // 动态 import 插件（插件内部 import schemastery/dsh-settings 走项目 junction）。
 // Windows 绝对路径必须转 file:// URL，否则 ESM loader 把盘符当协议。
 const { apply, inject, name, Config } = await import(pathToFileURL(path.join(root, 'lib', 'index.js')).href)
-
-// 方言探针哨兵取自插件自身产物（不重抄字面量）：shell 桩据此应答探针、让插件
-// 判成 pwsh 留在官方通道——本门禁的定位是装配断言（「不起真 git/真会话」），
-// 判成 bash 会改走自建直连通道、真的去 spawn powershell.exe 跑 git 命令。
-const { SHELL_PROBE_SENTINEL } = await import(pathToFileURL(path.join(root, 'lib', 'store.js')).href)
 
 // ---- 最小服务桩：只实现插件实际调用的方法面（字段面来自 probe 已核验事实）----
 const registered = [] // connection fetch 路由注册记录（端点注册 + 卸载清零的载体）
@@ -141,13 +136,13 @@ function provideStubs(c, opts) {
     },
   })
   c.provide('shell', {
+    // 0.3.0-alpha.4 起执行器公开 program 身份面：插件直接读 dialect 走官方通道，
+    // 不跑行为探针、不 spawn。旧版无该字段时插件自会回落行为探针（由单测覆盖）。
+    program: { dialect: 'pwsh', executable: 'pwsh' },
     resolve(spec) { return spec },
-    // 方言探针按 pwsh 应答（回显哨兵）→ 插件判 pwsh 走官方通道，全程不 spawn。
-    // 其余命令回空输出：门禁只做装配断言，不制造真实 git 副作用（见头部定位）。
-    async run(spec) {
-      const command = spec && typeof spec.command === 'string' ? spec.command : ''
-      const text = command.indexOf(SHELL_PROBE_SENTINEL) >= 0 ? SHELL_PROBE_SENTINEL + '\n' : ''
-      return { stdout: { text }, stderr: { text: '' }, exitCode: 0 }
+    // 门禁只做装配断言，不制造真实 git 副作用（见头部定位）。
+    async run() {
+      return { stdout: { text: '' }, stderr: { text: '' }, exitCode: 0 }
     },
   })
   c.provide('sessions', {

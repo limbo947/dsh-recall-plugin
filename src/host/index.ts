@@ -21,7 +21,7 @@ export { parseStoresDump, parseExcludeDump }
 import { createRuntime } from './store.js'
 import { createSnapshots, rescueRollback } from './snapshots.js'
 import { createMaintenance } from './maintenance.js'
-import { createSessionInfo, titleFromEvents, messageTextFromEvents } from './session-info.js'
+import { createSessionInfo, titleFromEvents, messageTextFromEvents, shouldSnapshotSessionOrigin } from './session-info.js'
 import { createRoutesCore } from './routes-core.js'
 import { createRoutesManage } from './routes-manage.js'
 import { createIntentJournal } from './intent-journal.js'
@@ -448,7 +448,7 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
     if (!data || typeof data.id !== 'string' || !data.id) return
     const source = data.source
     if (!source || source.kind !== 'user') return
-    if (session && session.header && session.header.origin === 'subagent') return
+    if (session && session.header && !shouldSnapshotSessionOrigin(session.header.origin)) return
     const messageId = data.id
     const time = event.time
     // root 解析有缓存（首次才跑 shell）；解析失败时 key 退化为全局链——

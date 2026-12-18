@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect } from 'vitest'
-import { titleFromEvents, messageTextFromEvents, createSessionInfo } from '../../src/host/session-info.js'
+import { titleFromEvents, messageTextFromEvents, createSessionInfo, shouldSnapshotSessionOrigin } from '../../src/host/session-info.js'
 
 describe('titleFromEvents', () => {
   it('取最新一条 session/title', () => {
@@ -72,6 +72,21 @@ describe('createSessionInfo live 快速查询（0.3.0-rc.4：Session 只留 snap
     const info = createSessionInfo({ sessions: { get: () => ({ events }) } })
     expect(info.liveTitleFast('s1')).toBe('标题')
     expect(info.liveMessageTextFast('s1', 'm1')).toBe('原文')
+  })
+
+  it('仅暴露 readEvents()（未来删除 snapshotEvents 后的形态）→ 同步快路安全回落 null', () => {
+    const info = createSessionInfo({ sessions: { get: () => ({ readEvents: async () => events }) } })
+    expect(info.liveTitleFast('s1')).toBe(null)
+    expect(info.liveMessageTextFast('s1', 'm1')).toBe(null)
+  })
+})
+
+describe('shouldSnapshotSessionOrigin（只跳过 subagent）', () => {
+  it('side / rewind / 缺省按普通会话拍快照，subagent 才跳过', () => {
+    expect(shouldSnapshotSessionOrigin('subagent')).toBe(false)
+    expect(shouldSnapshotSessionOrigin('side')).toBe(true)
+    expect(shouldSnapshotSessionOrigin('rewind')).toBe(true)
+    expect(shouldSnapshotSessionOrigin(undefined)).toBe(true)
   })
 })
 

@@ -247,7 +247,7 @@ function setPlatform(value) {
 
 // 官方通道假实现：run 的返回值按「是不是探针命令」分派——探针给 bash 或 pwsh
 // 的方言证据，其余命令给普通成功结果。run 调用次数是分流行为的观测量。
-function makeCtx(dialect, { probeDelayMs = 0 } = {}) {
+function makeCtx(dialect, { probeDelayMs = 0, program, programThrows = false } = {}) {
   const runCalls = []
   const shell = {
     resolve: (spec) => spec,
@@ -261,6 +261,11 @@ function makeCtx(dialect, { probeDelayMs = 0 } = {}) {
       }
       return { exitCode: 0, stdout: { text: 'OFFICIAL' }, stderr: { text: '' } }
     },
+  }
+  if (programThrows) {
+    Object.defineProperty(shell, 'program', { get() { throw new Error('program boom') } })
+  } else if (program !== undefined) {
+    shell.program = program
   }
   return { ctx: { shell, sessions: { list: () => [] }, get: () => null }, runCalls }
 }
@@ -371,5 +376,54 @@ describe('createRuntime 方言分流（win32；默认路径零触达 spawn）', 
     // 带 $g 字面量的命令才会触发清扫（extractGitDir 约定）
     const cmd = "& $git --git-dir=$g status\ng = '/store/git/.git'"
     await expect(rt.runShell(cmd)).rejects.toThrow('fatal: something broke')
+  })
+
+  it('program.dialect=pwsh（0.3.0-alpha.4+）→ 直接判 pwsh 走官方通道，不发探针命令', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setPlatform('win32')
+    const { ctx, runCalls } = makeCtx('pwsh', { program: { dialect: 'pwsh', executable: 'pwsh' } })
+    const { spawn, calls } = makeSpawnRecorder()
+    const rt = createRuntime(ctx, { baseExcludes: [] }, { spawn })
+
+    expect(await rt.runShell('echo hi')).toBe('OFFICIAL')
+    expect(rt.state.shellDialect).toBe('pwsh')
+    expect(runCalls.length).toBe(1) // 仅命令本身，无 Write-Output 探针
+    expect(runCalls[0]).toContain('echo hi')
+    expect(runCalls[0].indexOf(SHELL_PROBE_SENTINEL)).toBeLessThan(0)
+    expect(calls.length).toBe(0)
+  })
+
+  it('program.dialect=bash（0.3.0-alpha.4+）→ 直接判 bash 走直连通道，官方通道零调用', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setPlatform('win32')
+    const { ctx, runCalls } = makeCtx('bash', { program: { dialect: 'bash', executable: 'bash' } })
+    const { spawn, calls } = makeSpawnRecorder()
+    const rt = createRuntime(ctx, { baseExcludes: [] }, { spawn })
+
+    expect(await rt.runShell('echo hi')).toBe('DIRECT')
+    expect(rt.state.shellDialect).toBe('bash')
+    expect(runCalls.length).toBe(0)
+    expect(calls.length).toBe(1)
+  })
+
+  it('program 读取抛错或值非法 → 回落行为探针（0.2.x 与未知形状兼容）', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    setPlatform('win32')
+
+    const throwing = makeCtx('pwsh', { programThrows: true })
+    const rtThrow = createRuntime(throwing.ctx, { baseExcludes: [] }, { spawn: makeSpawnRecorder().spawn })
+    expect(await rtThrow.runShell('echo hi')).toBe('OFFICIAL')
+    expect(rtThrow.state.shellDialect).toBe('pwsh')
+    expect(throwing.runCalls.length).toBe(2)
+    expect(throwing.runCalls[0]).toBe(SHELL_PROBE_COMMAND)
+    expect(throwing.runCalls[1]).toContain('echo hi')
+
+    const invalid = makeCtx('bash', { program: { dialect: 'fish', executable: 'fish' } })
+    const { spawn, calls } = makeSpawnRecorder()
+    const rtInvalid = createRuntime(invalid.ctx, { baseExcludes: [] }, { spawn })
+    expect(await rtInvalid.runShell('echo hi')).toBe('DIRECT')
+    expect(rtInvalid.state.shellDialect).toBe('bash')
+    expect(invalid.runCalls).toEqual([SHELL_PROBE_COMMAND])
+    expect(calls.length).toBe(1)
   })
 })

@@ -14,7 +14,8 @@
 > **实现迁移（零行为破坏）**：① `sessions.fork` 公开签名/边界校验逐字未变，seed 构造下移到 `dsh-session-data` 的 `buildForkCreation`（`source.data.fork(childId, { at: boundary, meta })` → `buildForkSeed(events, at)`、`inheritedEventCount = at + 1`、`parentSource { sessionId, endSeq }`），探针改双形态（旧内联/新委托）；② `SessionStore` 服务实现拆到 `dsh-session-store`（`super(ctx, "sessions")` + 内存 Map、`get/list` 语义不变），探针双路径；③ `ShellExecutor` 新增只读 `program: ShellProgram | undefined`（`dialect`/`executable`），`resolve`/`execute`/`result()` 不变，行为探针仍判出 pwsh，探针改为「抽象接缝 + program 可选形状」。
 > **其余消费面零影响**：`dsh-working-directory` 三条全绿（`get(session)` / `workspace-root/change` / header 不可变）；`archiveSession(id, { stopActivity: true })`、`readAttachment` 单参、`createDrafts` 三参、输入链五动词、settings `SettingsForms` + `entry.options.id` + `loader/volatile-update`、五槽与 DOM 标记（`data-composer-card`/`dock`、`data-turn-tail`、`data-chat-anchor-key`、`data-slot`）、`uiWorkspace.openSession/unarchiveSession`、`sessions.list.byId` + `workspaces.list.archivedSessionIds` 全在位；`SessionOrigin` 扩为 `'subagent' | 'side' | 'rewind'`（插件只跳过 subagent，side/rewind 照常快照；官方 `dsh-client-ui-rewind` 在 0.3.0-alpha.1 移除但既有 rewind 会话仍可读）。Cordis `ctx.emit()` 改为执行全部监听器后抛 `AggregateError`：插件 `emitEvent` 已在 `queueMicrotask` + `try/catch` 内记录错误，无同步依赖；`agent-loop` 工厂移除/声明式 `agents` 移除、投影状态迁 SessionData、工具注册表、PTC/Computer Use/IM/Office 等大批变更均不在插件消费面（插件不注册工具/不建 Agent/不读投影，仅用 `ctx.agents.list/get` 的 `status`/`session` 检查忙态）。
 > **peer 扩段（本轮必改项，已做）**：六条 `dsh-*` peer 追加 `|| >=0.3.0-rc.4 <0.4.0`（npm prerelease 门槛）；cordis `4.2.1` 落在既有 `>=4.2.0-alpha.1 <4.3.0`，schemastery profile `3.19.0` / dsh 随包 `3.20.1` 均落入既有段（`3.20.1` 命中 `>=3.20.0-alpha.1 <3.21.0`），`react ^19.3.1` 已覆盖 → 其余无需扩段；`dshReleases` 补 `0.3.0-rc.4`；`package-lock.json` 根 peer 段同步。
-> **门禁**：`typecheck`、单测 **648**、client **143**、`test:probe` **68/68**、`verify:host`、`check:react19`（React 19.3.1 / @types/react 19.3.4）、`check:dsh` 全过；真实宿主只读冒烟：`dsh --profile web --no-open --port 0` 启动成功、页面 200（55742 B）、`POST /api/recall/init` 200（`ok:true`）、stderr 仅方言探针与三个无关第三方插件被跳过（`dshmarket` / `dsh-better-sidebar` / `dsh-connect-trae` 与 rc.4 不兼容）；镜像 13 源 9 同 4 异（01/09/11/13）。核验记录归口 [upgrade-assessments/dsh-0.3.0-rc.4.md](./upgrade-assessments/dsh-0.3.0-rc.4.md)。
+> **门禁**：`typecheck`、单测 **648**（观察项处置后 657）、client **143**、`test:probe` **68/68**、`verify:host`、`check:react19`（React 19.3.1 / @types/react 19.3.4）、`check:dsh` 全过；真实宿主只读冒烟：`dsh --profile web --no-open --port 0` 启动成功、页面 200（55742 B）、`POST /api/recall/init` 200（`ok:true`）、stderr 仅方言探针与三个无关第三方插件被跳过（`dshmarket` / `dsh-better-sidebar` / `dsh-connect-trae` 与 rc.4 不兼容）；镜像 13 源 9 同 4 异（01/09/11/13）。核验记录归口 [upgrade-assessments/dsh-0.3.0-rc.4.md](./upgrade-assessments/dsh-0.3.0-rc.4.md)。
+> **观察项处置（2026-12-18）**：① 方言判定优先读 `ShellExecutor.program?.dialect`（0.3.0-alpha.4+；缺席/抛错/非法值回落行为探针，0.2.x 兼容）——见 I36；② `origin: 'rewind'` 既有会话按官方指南继续作普通会话读取，插件只跳过 `subagent` 的语义确认不改，过滤抽为 `shouldSnapshotSessionOrigin` 并由单测锁住 `side`/`rewind` 照常快照；③ Cordis 4.2.1 `ctx.emit()` 的 `AggregateError` 已隔离，新增 `describeEmitFailure` 展开内层 `errors[]` 写入 `recordError`（`routes-notify` 补聚合抛错用例）；④ `Session.readEvents?()` 入类型，`liveEventsOf`/`readLiveEventsOf` 上提至 `session-info.ts` 共享，`snapshots.ts` 切点与残留扫描在仅 `readEvents()` 时异步兜底，`session-info` 同步快路安全回落 `null`（见 I52）；单测 **657**（+9）。
 >
 > **0.2.3-alpha.3 核验（2026-11-28）——零破坏、零改码；兼容声明扩段（已实装）；宿主可启动，活体回归已补**：
 > **版本链路**：`0.2.3-alpha.1`(11-22) → `alpha.3`(11-28)，跨 `alpha.2`（仅 Node 要求一条），两版合并增量。alpha.3 release notes 63 条（5 新增 / 14 优化 / 21 修复 / 23 其他）。
@@ -1473,18 +1474,22 @@
   getter，`ShellExecRequest` / `ShellRunResult` 里**没有任何「我是 bash 还是 pwsh」的字段**——方言
   不可查询。插件按 `process.platform` 单选 pwsh 模板，与宿主实际执行器之间没有任何契约约束。
   **0.1.7-alpha.1 起公开面变为 `resolve(request)` / `execute(spec)` 两方法**（`run`/`start` 抽象方法
-  已删除，官方消费方统一 `(await ctx.shell.execute(spec)).result()`）——方言字段依旧不存在，探针式
-  对策继续成立；执行接缝本身的双分支与失败分级见 **I38**。该断点在 POSIX 上会使整条 shell 链路抛
+  已删除，官方消费方统一 `(await ctx.shell.execute(spec)).result()`）——当时仍无方言字段，探针式
+  对策继续成立；执行接缝本身的双分支与失败分级见 **I38**。**0.3.0-alpha.4 起公开面新增
+  `get program(): ShellProgram | undefined`**（`{ dialect: 'bash' | 'pwsh'; executable: string }`，
+  `dsh-pwsh-local` / `dsh-bash-local` 及其 sandbox 子类实现），插件已改为**优先读 `program.dialect`**、
+  缺席/读取抛错/值非法才回落行为探针（0.2.x 线兼容）——见下方对策。该断点在 POSIX 上会使整条 shell 链路抛
   `shell.run is not a function`（win32 因探针抛错后判 bash 走自建直连通道而侥幸可用），
   **已在 2.3.25 落地双分支适配**（`run 优先 → execute 兜底`，两分支共用 spec 构造与失败分级）。
 - **症状**：这类宿主上 pwsh 模板被 bash 执行，第一行编码前导即语法错误
   （`bash: -c: line 1: syntax error near unexpected token '('`），`ensureGit` 起每一步都失败——
   快照从未成功、撤回按钮不可用，win32 上功能面整个死亡（issue #15 实测：dsh 0.1.6-alpha.1 + Windows 11）。
-- **插件对策**：行为探针判方言 + 判成 bash 时改走 Node `spawn` 直连。探针为内联的
-  `Write-Output <罕见 ASCII 哨兵>`（pwsh 侧 exit 0 且回显哨兵即判 pwsh；非零退出——bash 下
+- **插件对策**：0.3.0-alpha.4+ 先读 `ctx.shell.program?.dialect`，命中即判方言（零进程开销，不再
+  发送行为探针命令）；字段缺席（0.2.x 线）/读取抛错/值非 `bash|pwsh` 时回落行为探针。行为探针仍是
+  内联的 `Write-Output <罕见 ASCII 哨兵>`（pwsh 侧 exit 0 且回显哨兵即判 pwsh；非零退出——bash 下
   command-not-found 即 127——或无输出或 reject 一律判 bash），结果按进程缓存并以 in-flight promise
   去重（突发 `session/event` 只探一次）、走独立路径不触发失败清扫、不带 UTF8_PRELUDE、30s 短超时；
-  POSIX 不探测（bash 模板与 bash 执行器天然一致）。直连通道用
+  判成 bash 改走 Node `spawn` 直连；POSIX 不判定（bash 模板与 bash 执行器天然一致）。直连通道用
   `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command <单 argv>`
   （PS 5.1 全平台自带，不赌 PS7；模板本就按 5.1 兼容写，见 I14/I27），保留四项官方语义：stdin 字节
   透传（I27 的 `Console.In` 代码页坑由字节流绕开）、stdout 截断标记（F-G3，loadIndex 据它区分截断与
@@ -1492,28 +1497,32 @@
   全部 `DSH_*`，再叠 `NO_COLOR`/`PAGER`/`GIT_PAGER`），cwd 取 `sandboxPolicy.workspaceRoot || process.cwd()`。
   带 `RECALL_CLEANUP` 哨兵的失败清扫脚本**不触发探针**、只读缓存（它只在一条真实命令失败后被调用，
   方言早已判定；未判定时按 pwsh 走官方通道）——善后路径不再叠一条探测进程。
-- **出处**：`dsh-shell/lib/types/index.d.ts`（`ShellExecutor` 公开面：resolve/run/start + sandboxMode，
-  无方言字段）；`dsh-pwsh-local/lib/index.js`（候选链末档 `System32\WindowsPowerShell\v1.0\powershell.exe`、
-  argv `-NoLogo -NoProfile -NonInteractive -Command <单 argv>`、`ENV_OVERRIDES`）；`dsh-subprocess/lib/index.js`
+- **出处**：`dsh-shell/lib/types/index.d.ts`（`ShellExecutor` 公开面：`get program(): ShellProgram |
+  undefined` + resolve/execute（历史面还有 run/start））；`dsh-pwsh-local/lib/index.js`（`get program()`
+  返回 `{ dialect: 'pwsh', executable: pwshPath }`；候选链末档 `System32\WindowsPowerShell\v1.0\powershell.exe`、
+  argv `-NoLogo -NoProfile -NonInteractive -Command <单 argv>`、`ENV_OVERRIDES`）；`dsh-bash-local/lib/index.js`
+  （`get program()` 返回 `{ dialect: 'bash', executable: 'bash' }`）；`dsh-subprocess/lib/index.js`
   （`SENSITIVE_ENV_PATTERN = /KEY|PASSWORD|SECRET|TOKEN/i`、`key.toUpperCase().startsWith("DSH_")`）；
   issue #15（报告者实测 Git Bash 宿主下方言冲突）。
-- **探针/单测**：`tests/probe/api-surface.test.js`「win32 shell 方言与执行接缝」4 例（ShellExecutor 无方言字段
-  且抽象面只有 `resolve`/`execute`（断言「无 `abstract run(`」——官方若把 `run` 加回来即红，提示重估双分支
-  判据优先级）；`ShellExecution.result()` 与可空 `exitCode`/`timedOut`；直连复刻的三项官方事实：PS 5.1 候选
-  路径 + argv 旗标 + env overrides；env 清洗口径）；
-  `tests/unit/store-shell-dialect.test.js` 31 例（判定/收集/清洗/路径四个纯函数 + 假 child 覆盖 stdin
-  字节透传、截断、超时 kill、spawn error + 分流接线：pwsh 方言零触达 spawn、bash 方言走直连且官方
-  通道只跑探针那一次、in-flight 去重、POSIX 不探测、清扫脚本不探测、直连失败仍走清扫）；
+- **探针/单测**：`tests/probe/api-surface.test.js`「win32 shell 方言与执行接缝」4 例（ShellExecutor 抽象面
+  只有 `resolve`/`execute`（断言「无 `abstract run(`」——官方若把 `run` 加回来即红，提示重估双分支
+  判据优先级）且 `program` 存在时钉 `ShellProgram` 形状；`ShellExecution.result()` 与可空
+  `exitCode`/`timedOut`；直连复刻的三项官方事实：PS 5.1 候选路径 + argv 旗标 + env overrides；env 清洗口径）；
+  `tests/unit/store-shell-dialect.test.js` 34 例（判定/收集/清洗/路径四个纯函数 + 假 child 覆盖 stdin
+  字节透传、截断、超时 kill、spawn error + 分流接线：`program` 命中直判且免探针、`program` 抛错/非法值
+  回落行为探针、pwsh 方言零触达 spawn、bash 方言走直连且官方通道只跑探针那一次、in-flight 去重、
+  POSIX 不探测、清扫脚本不探测、直连失败仍走清扫）；
   `tests/unit/store-shell-execute.test.js` 10 例（两代执行器分流、`result()` reject 原样上抛、
   `exitCode === null` 分级、截断透传、新面在 POSIX 上走得通）。
 - **失效症状**：探针误判 pwsh 为 bash → 走直连通道（pwsh 模板同样能跑，功能不受影响；代价是绕开
   官方托管环境——无 `dshEnv`/PATH 注入、无进程树级终止，宿主崩溃可能留下孤儿 git 与陈旧锁，靠 M3
   心跳/陈旧锁分级清扫自愈）；探针误判 bash 为 pwsh（bash 意外能回显哨兵）→ 维持原状（功能死）；
   直连可执行文件缺失 → `spawn` reject → 命令失败并进「最近错误」。
-- **复查动作**：dsh 升级后确认 `ShellExecutor` 仍无方言字段（有则改读字段、探针与探测命令一并退役）
-  且官方 pwsh 候选路径/argv/env 清洗未变——上述 4 条探针自动盯防；接缝面同看 I38（公开面 = `resolve` +
+- **复查动作**：dsh 升级后确认 `ShellExecutor.program` 仍返回 `{ dialect, executable }` 且插件优先读取
+  （字段缺失/改名时已自动回落行为探针，不阻断；探针 `program` 断言若红即更新类型与快路径），并确认
+  官方 pwsh 候选路径/argv/env 清洗未变——上述 4 条探针自动盯防；接缝面同看 I38（公开面 = `resolve` +
   `execute`，`run`/`start` 缺席）；实弹按
-  `docs/plans/pending/plan-shell-dialect-win32.md` 验收 3「profile 只启用 bash-sandbox」全链复跑。
+  `docs/plans/completed/plan-shell-dialect-win32.md` 验收 3「profile 只启用 bash-sandbox」全链复跑（注意该计划已归档）。
 
 
 ### I37 0.1.6-alpha.2 移除 `ISessions.open`：会话导航归 uiWorkspace，且 `sessions.list` 含归档会话

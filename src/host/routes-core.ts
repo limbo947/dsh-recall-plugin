@@ -26,6 +26,17 @@ import type { RecallCompleteEvent, RecallFailedEvent } from '../types/events.js'
 export const RECALL_EVENT_COMPLETE_HOST: 'dsh-recall/complete' = 'dsh-recall/complete'
 export const RECALL_EVENT_FAILED_HOST: 'dsh-recall/failed' = 'dsh-recall/failed'
 
+// Cordis 4.2.1 的 ctx.emit() 跑完全部监听器后把异常聚合成 AggregateError 抛出
+//（内层挂在 errors 数组）。String(error) 只剩外层文案，监听器真正的失败原因在
+//「最近错误」里看不到——展开内层；普通 Error 保持原样。
+export function describeEmitFailure(error: unknown): string {
+  const text = String(error)
+  const nested = error && typeof error === 'object' && Array.isArray((error as { errors?: unknown }).errors)
+    ? (error as { errors: unknown[] }).errors
+    : []
+  return nested.length ? text + ' [' + nested.map((e) => String(e)).join('; ') + ']' : text
+}
+
 // 端点依赖注入面（index.ts 装配时逐项提供；ctx 不解构的 A4 纪律见工厂注释）
 export interface RoutesCoreDeps {
   rt: Runtime
@@ -359,7 +370,7 @@ export function createRoutesCore(deps: RoutesCoreDeps) {
         try {
           emitEvent(eventName, payload)
         } catch (error) {
-          rt.recordError('recall event emit failed: ' + String(error))
+          rt.recordError('recall event emit failed: ' + describeEmitFailure(error))
         }
       })
       return { ok: true }

@@ -102,15 +102,19 @@ export interface SessionEventData {
 export interface SessionHeader {
   id: string
   cwd?: string
+  // 0.3.0-alpha.1 起值域含 'subagent' | 'side' | 'rewind'；插件只跳过 subagent，
+  // side / rewind 按普通会话处理（官方指南：既有 rewind 会话继续作普通会话读取）
   origin?: string
 }
 
 export interface Session {
   id: string
   header?: SessionHeader
-  // 0.3.0-rc.4 核验：新版 Session 类只暴露 snapshotEvents() / readEvents()，
-  // events 字段彻底移除——读内存事件必须先探 snapshotEvents（events 仅旧版兜底）。
+  // 0.3.0-rc.4 核验：新版 Session 只暴露 snapshotEvents()（同步、已废弃）与
+  // readEvents()（异步），events 字段彻底移除；同步快路先探 snapshotEvents，
+  // 异步调用链再经 readEvents 兜底（events 仅旧版兼容）。
   snapshotEvents?(): readonly SessionEvent[]
+  readEvents?(): Promise<readonly SessionEvent[]>
   events?: readonly SessionEvent[]
 }
 
@@ -194,7 +198,16 @@ export interface ShellExecution {
   result(): Promise<ShellRunResult>
 }
 
+// 0.3.0-alpha.4 起 ShellExecutor 公开只读程序身份（dialect + executable）；
+// 0.2.x 无此字段，声明可选以维持双线兼容。
+export interface ShellProgram {
+  readonly dialect: 'bash' | 'pwsh'
+  readonly executable: string
+}
+
 export interface ShellExecutor {
+  // 插件判方言优先读它；字段缺席 / 读取抛错 / 值非 bash|pwsh 时回落行为探针
+  readonly program?: ShellProgram
   resolve(request: ShellExecRequest): ShellExecRequest
   // 双代接缝共存（peer 保留 0.1.2–0.1.6 各线段）：≤0.1.6 只有 run、≥0.1.7 删
   // run/start 换成 execute()。声明为可选，运行时按方法探测分流

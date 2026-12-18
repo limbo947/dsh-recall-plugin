@@ -119,4 +119,28 @@ describe('resolveCutSeq 读取面降级（I33）', () => {
     expect(await snaps.resolveCutSeq('s1', 'm-own')).toBe(12)
     expect(disk).toBe(0)
   })
+
+  it('live 会话只有 readEvents()（未来移除 snapshotEvents 的形态）→ 异步读取仍走内存，不读磁盘', async () => {
+    let disk = 0
+    let reads = 0
+    const live = { readEvents: async () => { reads++; return EVENTS } }
+    const query = {
+      readSession: async () => { disk++; return { events: EVENTS } },
+      observeSession: async () => { disk++; return { events: EVENTS } },
+    }
+    const { snaps } = makeSnaps(query, live)
+    expect(await snaps.resolveCutSeq('s1', 'm-inherited')).toBe(10)
+    expect(await snaps.resolveCutSeq('s1', 'm-own')).toBe(12)
+    expect(reads).toBe(2)
+    expect(disk).toBe(0)
+  })
+
+  it('readEvents() 读取抛错 → 回落 sessionQuery 磁盘读取', async () => {
+    let disk = 0
+    const live = { readEvents: async () => { throw new Error('read boom') } }
+    const query = { readSession: async () => { disk++; return { events: EVENTS } } }
+    const { snaps } = makeSnaps(query, live)
+    expect(await snaps.resolveCutSeq('s1', 'm-own')).toBe(12)
+    expect(disk).toBe(1)
+  })
 })

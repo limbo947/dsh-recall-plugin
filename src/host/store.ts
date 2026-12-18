@@ -104,10 +104,10 @@ export function isTmpConsumedError(error: unknown, basename: string): boolean {
 // ---- win32 直连执行通道（issue #15）----
 // 官方 shell 是「提供方注册制」：一个 composition 恰好一个 ctx.shell 实现，宿主
 // profile 可以在 win32 上把它配成 bash（如只启用 bash-sandbox）。此时 pwsh 模板
-// 被 bash 执行，第一行编码前导即语法错误，快照从未成功、撤回按钮全死。官方
-// ShellExecutor 公开面（resolve/run/start + sandboxMode）没有任何方言标识——不能
-// 查询，只能行为探测；判成 bash 才改走 Node spawn 直连 powershell.exe，模板与
-// 其余语义原样保留，只换执行通道。
+// 被 bash 执行，第一行编码前导即语法错误，快照从未成功、撤回按钮全死。0.3.0-alpha.4
+// 起 ShellExecutor 公开只读 program（dialect + executable），直接读它；0.2.x 及
+// program 缺席/异常时回落行为探测。判成 bash 才改走 Node spawn 直连 powershell.exe，
+// 模板与其余语义原样保留，只换执行通道。
 
 // 探针命令：Write-Output 是 pwsh 语法，bash 下 command-not-found（exit 127）。
 // 哨兵取罕见 ASCII 串防巧合命中。命令内联在本文件而不做成 scripts.pwsh.ts 新
@@ -409,31 +409,42 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
   })()
 
   // 方言探针（issue #15；惰性 + 缓存 + in-flight 去重）：session/event 突发时
-  // runShellMeta 会并发首调，探针本身只许跑一次。探测走独立路径（直调
-  // ctx.shell.resolve/run，不经 runShellMeta）——既避免递归，也让探测失败
-  // （判据本身，不是 git 失败）不触发 cleanupAfterGitFailure；不带 UTF8_PRELUDE
-  // （探的是执行器方言，不是前导兼容性），30s 短超时（官方 clampTimeout 只 cap
-  // 上限、不抬下限，卡住的探针不该拖住首条消息的快照）。reject 折成 null 判
-  // bash：直连通道对 pwsh 模板同样兼容，误判不致命。
+  // runShellMeta 会并发首调，探针本身只许跑一次。0.3.0-alpha.4+ 先读公开
+  // ctx.shell.program.dialect（零进程开销）；字段缺席/读取抛错/值非法才回落
+  // 行为探针。探针走独立路径（直调 ctx.shell.resolve/run，不经 runShellMeta）——
+  // 既避免递归，也让探测失败（判据本身，不是 git 失败）不触发
+  // cleanupAfterGitFailure；不带 UTF8_PRELUDE（探的是执行器方言，不是前导兼容性），
+  // 30s 短超时（官方 clampTimeout 只 cap 上限、不抬下限，卡住的探针不该拖住
+  // 首条消息的快照）。reject 折成 null 判 bash：直连通道对 pwsh 模板同样兼容，
+  // 误判不致命。
   function resolveShellDialect(): Promise<ShellDialect> {
     if (state.shellDialect) return Promise.resolve(state.shellDialect)
     if (!state.shellDialectProbe) {
       state.shellDialectProbe = (async () => {
-        let res: ShellRunResult | null = null
+        let dialect: ShellDialect | null = null
         try {
-          const sp = ctx.get<{ workspaceRoot?: string }>('sandboxPolicy')
-          res = await runViaExecutor(shell, shell.resolve({
-            command: SHELL_PROBE_COMMAND,
-            timeoutMs: 30000,
-            stdoutMaxBytes: 4096,
-            sandboxPolicy: { mode: 'danger-full-access', workspaceRoot: (sp && sp.workspaceRoot) || process.cwd() },
-          }))
+          const program = shell.program
+          if (program && (program.dialect === 'pwsh' || program.dialect === 'bash')) dialect = program.dialect
         } catch (error) {
-          // 探针失败折 null → judgeShellDialect 判 bash 走直连通道（对 pwsh
-          // 模板同样兼容、误判不致命，论证见上方注释）
-          res = null
+          // program getter 抛错与缺席同权：回落行为探针
         }
-        const dialect = judgeShellDialect(res)
+        if (!dialect) {
+          let res: ShellRunResult | null = null
+          try {
+            const sp = ctx.get<{ workspaceRoot?: string }>('sandboxPolicy')
+            res = await runViaExecutor(shell, shell.resolve({
+              command: SHELL_PROBE_COMMAND,
+              timeoutMs: 30000,
+              stdoutMaxBytes: 4096,
+              sandboxPolicy: { mode: 'danger-full-access', workspaceRoot: (sp && sp.workspaceRoot) || process.cwd() },
+            }))
+          } catch (error) {
+            // 探针失败折 null → judgeShellDialect 判 bash 走直连通道（对 pwsh
+            // 模板同样兼容、误判不致命，论证见上方注释）
+            res = null
+          }
+          dialect = judgeShellDialect(res)
+        }
         state.shellDialect = dialect
         // 一行启动期日志：冒烟验收靠它确认默认路径「从未触达 spawn 通道」，
         // 也是用户排障时唯一能看见方言判定的地方

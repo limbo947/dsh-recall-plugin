@@ -2,6 +2,15 @@
 
 本文件格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [2.6.10] - 2026-12-18
+
+### 变更
+
+- **win32 方言判定优先读 `ShellExecutor.program.dialect`（dsh 0.3.0-alpha.4+）**：命中即直接判定，不再发送 `Write-Output` 行为探针命令；`program` 缺席（0.2.x 线）、读取抛错或值非 `bash|pwsh` 时回落既有行为探针。`store-shell-dialect` 补 3 例。
+- **未来移除 `snapshotEvents()` 的前置兜底**：`liveEventsOf` / `readLiveEventsOf` 上提至 `session-info.ts` 共享，`snapshots.ts` 的切点与残留队列扫描在仅 `readEvents()` 时异步兜底；`session-info` 同步快路安全回落 `null` 由 routes 冷读兜底。补 4 例单测。
+- **会话来源过滤抽为 `shouldSnapshotSessionOrigin`（只跳过 `subagent`）**：`side` / `rewind` 历史会话照官方指南按普通会话拍快照，补 1 例单测。
+- **撤回终态事件广播的 `AggregateError` 细节留痕**：Cordis 4.2.1 `ctx.emit()` 聚合抛错时，`describeEmitFailure` 展开内层监听器原因写入 `recordError`；补 1 例单测。
+
 ## [2.6.9] - 2026-12-18
 
 ### 修复
