@@ -208,11 +208,25 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
       expect(read(p, f)).toMatch(/source\.events\[boundary\]\?\.seq !== boundary\) throw new RemoteError\("session\/fork-unavailable"/)
     })
 
-    probeIf(guard)('seed = buildForkSeed(events, boundary)，inheritedEventCount = boundary + 1', () => {
+    probeIf(guard)('seed = buildForkSeed(events, boundary) 且 inheritedEventCount = boundary + 1（0.3.0 起下移到 SessionData）', () => {
       const src = read(p, f)
-      expect(src).toMatch(/const seed = buildForkSeed\(source\.events, boundary\);/)
-      expect(src).toMatch(/inheritedEventCount: SessionLogOffset\(boundary \+ 1\),/)
-      expect(src).toMatch(/import \{ buildForkSeed \} from "@deepseek-ai\/dsh-session\/fork";/)
+      if (/const seed = buildForkSeed\(source\.events, boundary\);/.test(src)) {
+        // ≤0.2.3-alpha.3：api-session-controller 内联构造 seed
+        expect(src).toMatch(/const seed = buildForkSeed\(source\.events, boundary\);/)
+        expect(src).toMatch(/inheritedEventCount: SessionLogOffset\(boundary \+ 1\),/)
+        expect(src).toMatch(/import \{ buildForkSeed \} from "@deepseek-ai\/dsh-session\/fork";/)
+        return
+      }
+      // 0.3.0-rc.4：Host 只把 boundary 作为 at 交给 source.data.fork；seed 与
+      // inheritedEventCount 在 dsh-session-data 的 buildForkCreation 里构造。
+      expect(src).toMatch(/source\.data\.fork\(childId, \{\s*at: boundary,/)
+      const dataPkg = 'dsh-session-data'
+      const dataFile = '/lib/index.js'
+      expect(has(dataPkg, dataFile)).toBe(true)
+      const dataSrc = read(dataPkg, dataFile)
+      expect(dataSrc).toMatch(/seed: buildForkSeed\(events, at\),/)
+      expect(dataSrc).toMatch(/inheritedEventCount: SessionLogOffset\(at \+ 1\),/)
+      expect(dataSrc).toMatch(/parentSource: \{\s*sessionId: source\.header\.id,/)
     })
   })
 
@@ -278,6 +292,24 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
       const m = read(p, f).match(/interface SessionHeader \{[\s\S]*?\n\}/)
       expect(m).toBeTruthy()
       expect(m[0]).not.toMatch(/readonly title/)
+    })
+  })
+
+  describe('Session 内存事件读取面（0.3.0-rc.4 起 .events 字段移除）', () => {
+    // 新版 Session 类只留 snapshotEvents()/readEvents()；插件 live 快路（标题/
+    // 文本/切点/残留队列）依赖前者，官方若改名或删掉就必须重估读取降级链。
+    const p = 'dsh-session'
+    const f = '/lib/types/session.d.ts'
+    const guard = () => has(p, f)
+
+    probeIf(guard)('Session 接口保留 snapshotEvents() 与 readEvents()', () => {
+      const src = read(p, f)
+      expect(src).toMatch(/snapshotEvents\(fromSeq\?: SessionLogOffset, toSeqExclusive\?: SessionLogOffset\): readonly SessionEvent\[\];/)
+      expect(src).toMatch(/readEvents\(fromSeq\?: SessionLogOffset, toSeqExclusive\?: SessionLogOffset\): Promise<readonly SessionEvent\[\]>;/)
+    })
+
+    probeIf(() => has('dsh-session-store', '/lib/index.js'))('Session 实现仍在 dsh-session-store 暴露 snapshotEvents', () => {
+      expect(read('dsh-session-store', '/lib/index.js')).toMatch(/snapshotEvents\(fromSeq = SessionLogOffset\(0\), toSeqExclusive = this\.seq\) \{/)
     })
   })
 
@@ -505,11 +537,16 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
   describe('ctx.sessions 内存 store（I9：list 冷启动为空，依赖磁盘兜底）', () => {
     // SessionStore 是纯内存 Map（无持久化，重放由持久化插件经 session/event 填充）；
     // 若官方改为可枚举持久化源，resolveHomeContainer 磁盘兜底可相应简化。
-    const p = 'dsh-session'
-    const f = '/lib/index.js'
-    const guard = () => has(p, f)
+    // 0.3.0-rc.4 把实现从 dsh-session 拆到新包 dsh-session-store，两路径任一命中即验。
+    const candidates = [
+      { p: 'dsh-session-store', f: '/lib/index.js' },
+      { p: 'dsh-session', f: '/lib/index.js' },
+    ]
+    const find = () => candidates.find(({ p, f }) => has(p, f)) || null
+    const guard = () => Boolean(find())
 
     probeIf(guard)('SessionStore 仍是服务名 sessions + 内存 Map 形态', () => {
+      const { p, f } = find()
       const src = read(p, f)
       expect(src).toMatch(/super\(ctx, "sessions"\)/)
       expect(src).toMatch(/store = .*new Map\(\)/)
@@ -591,13 +628,20 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
     const f = '/lib/types/index.d.ts'
     const guard = () => has(p, f)
 
-    probeIf(guard)('ShellExecutor 公开面无方言字段，接缝为 resolve + execute（抽象 run/start 已移除）', () => {
+    probeIf(guard)('ShellExecutor 接缝为 resolve + execute（抽象 run/start 已移除）；新增只读 program 身份面', () => {
       const m = read(p, f).match(/export declare abstract class ShellExecutor[\s\S]*?\n\}/)
       expect(m).toBeTruthy()
       expect(m[0]).toMatch(/abstract resolve\(request: ShellExecRequest\): ShellExecSpec/)
       expect(m[0]).toMatch(/abstract execute\(spec: ShellExecSpec\): Promise<ShellExecution>/)
       expect(m[0]).not.toMatch(/abstract run\(|abstract start\(/)
-      expect(m[0]).not.toMatch(/dialect|shellKind|flavor/i)
+      // 0.3.0-alpha.4 起公开面新增 get program(): ShellProgram | undefined
+      // （dialect + executable）。插件行为探针仍只依赖 resolve/execute；有该字段
+      // 只是可选读取面，形状变化不构成主链路破坏，仅钉住其类型形状。
+      if (/get program\(\): ShellProgram \| undefined;/.test(m[0])) {
+        const types = read(p, '/lib/types/types.d.ts')
+        expect(types).toMatch(/export type ShellDialect = 'bash' \| 'pwsh';/)
+        expect(types).toMatch(/export interface ShellProgram \{[\s\S]*?readonly dialect: ShellDialect;[\s\S]*?readonly executable: string;/)
+      }
     })
 
     probeIf(() => has(p, '/lib/types/types.d.ts'))('ShellExecution.result() 与可空 exitCode（双分支调用形态 + 失败分级的类型依据）', () => {

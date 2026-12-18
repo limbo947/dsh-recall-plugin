@@ -2,7 +2,7 @@
 
 > 插件视角的官方（deepseek-harness）API 契约参考：插件**依赖面**逐项给出签名与核验状态，插件**未依赖面**给出全量清单与一句话说明。
 >
-> * 对应版本：**dsh 0.2.3-alpha.3**（tag `dsh-v0.2.3-alpha.3`，2026-11-28 核验；基线为本机 `0.2.3-alpha.1` 实装（目录整体改名保留），跨 `alpha.2`，两棵实装树逐文件 SHA256 对比；包条目 702 → 641，去重所致）。**零破坏、零改码**：撤回主链路的契约全部未变或只有纯加法——`sessions.fork` 末尾多一个可选 `origin?: 'side'`（插件不传；Host 切点与 `buildForkSeed` 未变，`fork.d.ts` 逐字节相同），`SessionHeader.origin` 放宽为 `'subagent' | 'side'`（插件只以 `=== 'subagent'` 跳过子智能体快照）；`dsh-shell` / `dsh-session-query` / `dsh-settings` / `dsh-host-webserver` / `dsh-workspace` / `dsh-working-directory` / `dsh-api-workspace-controller` / `dsh-attachment` / `dsh-client-connection` 除 `package.json` 外逐字节一致；`archiveSession`、`updateQueue`、输入链五动词、`readAttachment` 两代入参探测**全部未变**。**两条契约演进需知悉（新增 I50 / I51）**：① 客户端 React 由 18.3 换到 **19.3**（官方不再支持 18）——插件 external、无已移除 API，`@types/react` 19.3 下 `tsc` 0 错误、React 19.3.1 下组件测试 143/143、真实页面渲染正常；② slot 渲染新增三类 `display: contents` 包裹层（`[data-slot-item]` / `[data-slot-children]` / `[data-slot-factory]`）与按包隔离开关 `__unstable_enable_client_isolation`（缺省关闭，不对本插件开启）——插件 CSS 无跨官方 DOM 的组合器，DOM 查询对包裹层不敏感。**peer 两条越界须扩段**：cordis `4.2.0-alpha.2`、schemastery `3.20.0-alpha.2` 各补 prerelease 线；`react` peer 补 `^19.3.1`；六条 `dsh-*` peer 无需再动。**环境**：alpha.2 起要求 Node `^24.22.3 || >=26.13.1`，本机 24.14.1 实测可启动但官方不再支持。**门禁**：`typecheck`、单测 **639**、client **143**、`test:probe` **66/66**、`verify:host` 全过；真实浏览器只读冒烟（撤回行 / 翻页器 / 编辑卡 / 确认面板）通过，未点确认；镜像 13 源 11 份相同、2 份差异（09 / 11，不落消费面）。官方随包新增分主题升级指南 `node_modules/@deepseek-ai/dsh/docs/upgrade-guide/`，是比 release notes 更精确的迁移说明来源。核验记录见 [upgrade-assessments/dsh-0.2.3-alpha.3.md](upgrade-assessments/dsh-0.2.3-alpha.3.md) 与 [compat-audit.md](compat-audit.md) 头部 0.2.3-alpha.3 段。
+> * 对应版本：**dsh 0.3.0-rc.4**（tag `dsh-v0.3.0-rc.4`，2026-12-18 核验；基线为本机 `0.2.3-alpha.3` 实装，跨 `0.2.3-alpha.4` / `0.3.0-alpha.1` / `rc.1` / `rc.2` / `rc.3` 五版；六版合并增量，release notes 合计 265 条：alpha.4 62 / alpha.1 44 / rc.1 汇总 147 / rc.2 5 / rc.3 6 / rc.4 1）。**一处真实破坏（已修）+ 三处实现迁移（零行为破坏）**：① **`Session.events` 字段彻底移除**（`SessionStore`/`SessionData` 拆包，`Session` 类只留 `snapshotEvents()`/`readEvents()`）——插件 live 标题/文本快路与 cutSeq 内存读取读 `live.events` 恒 undefined，静默退回磁盘读取（功能不崩、延迟与 IO 升高）；改用 `snapshotEvents()` 优先 + `events` 旧版兜底（`src/host/session-info.ts`、`src/host/snapshots.ts`），新增 5 例单测；② `sessions.fork` 公开签名与切点语义未变，seed 构造从 `dsh-api-session-controller` 下移至新包 `dsh-session-data` 的 `buildForkCreation`（`source.data.fork(childId, { at: boundary, meta })`，`buildForkSeed(events, at)` / `inheritedEventCount = at+1` / `parentSource { sessionId, endSeq }`）；③ `SessionStore` 实现拆到 `dsh-session-store`（仍 `super(ctx,"sessions")` + 内存 Map，`get/list` 语义不变）；④ `ShellExecutor` 新增只读 `program: ShellProgram | undefined`（未触碰 `resolve`/`execute`/`result()`，行为探针仍判出 pwsh）。其余消费面零漂移：`ISessions.fork`/`binding`、`archiveSession(id, { stopActivity: true })`、`readAttachment` 单参、`createDrafts` 三参、输入链五动词、settings `SettingsForms` + `entry.options.id` + `loader/volatile-update`、五槽与 DOM 标记、`workingDirectory.get(session)`/`workspace-root/change`/header 不可变语义均探针全绿；`SessionOrigin` 放宽为 `'subagent' | 'side' | 'rewind'`（官方 rewind 插件 0.3.0-alpha.1 移除，既有 rewind 会话仍可读；插件只跳过 subagent，其余照常快照）。**peer 必改**：六条 `dsh-*` 追加 `|| >=0.3.0-rc.4 <0.4.0`；cordis `4.2.1`（既有段 `>=4.2.0-alpha.1 <4.3.0`）、schemastery profile `3.19.0` / dsh 随包 `3.20.1`（均在既有段）、react `^19.3.1` 无需再动；`dshReleases` 补 `0.3.0-rc.4`。**门禁**：`typecheck`、单测 **648**、client **143**、`test:probe` **68/68**、`verify:host`、`check:react19`、`check:dsh` 全过；镜像 13 源中 9 份相同、4 份差异（01 / 09 / 11 / 13，均不落消费面）。核验记录见 [upgrade-assessments/dsh-0.3.0-rc.4.md](upgrade-assessments/dsh-0.3.0-rc.4.md) 与 [compat-audit.md](compat-audit.md) 头部 0.3.0-rc.4 段。
 >
 > * 上一轮版本：**dsh 0.2.3-alpha.1**（tag `dsh-v0.2.3-alpha.1`，2026-11-22 核验；基线为本机 `0.2.2-rc.3` 实装，**跨过未核验的 `0.2.2-rc.4` / `rc.5`**，就地覆盖升级故未做两棵实装树逐文件哈希——证据改为 58 条 API 字段探针直读新版 `.d.ts` + 消费点逐个核对 + 门禁实跑；包集合 337 → 349）。**主链路零破坏；两处落地动作**（兼容声明扩 peer 段 + 快照根改跟 `workingDirectory` 现值，见下方新小节）：75 条 release notes 中唯一直指撤回主链路的是「分支会话创建接口需同时提供完整历史与 `parentSource`」，核查为**持久化层内部 seam**（`SessionPersistence.create` 的 `parentSource: { sessionId, endSeq, events }`）——`sessions.fork` 公开签名 `{ sessionId, atSeq?, increaseTitle?, onCreated?, allowMigration? }` 逐字未变，Host 自己按 `atSeq` 边界构造 `parentSource` 与 `seed`；`buildForkSeed` 切点、`session/event` 逐事件派发、`archiveSession(id, { stopActivity: true })`、`updateQueue`、输入链五动词、`binding().session.readAttachment` 两代入参探测**全部未变**。会话状态迁到新包 `dsh-client-ui-session-status` 不触插件（不读会话状态，`inject` 五个服务全在位）；客户端样式改由框架安装只作用于**动态插件 runner**，官方 bundle 仍是 `__ModuleLoader__.load({id, factory})`，插件 CSS 零处引用官方类名。**六条 `dsh-*` peer 必须追加 `|| >=0.2.3-alpha.1 <0.3.0`**：npm 的 prerelease 门槛放行不了同线新 tuple，而启动门禁（`includePrerelease: true`）会放行。**门禁**：`typecheck`、单测 **632**、client **143**、`test:probe` **63/63**、`verify:host` 全过；镜像 13 源中 4 份有差异（01 / 09 的 fork 配方 / 12 / 13），均不落消费面。核验记录见 [upgrade-assessments/dsh-0.2.3-alpha.1.md](upgrade-assessments/dsh-0.2.3-alpha.1.md) 与 [compat-audit.md](compat-audit.md) 头部 0.2.3-alpha.1 段。**注意：本版上游包装损坏**——`dsh-app-boot@0.2.3-alpha.1` 从 `@deepseek-ai/cordis-plugin-loader` 导入 `EntryValidationError` / `formatIssues` / `relocate` / `validateOptions`，而唯一满足其 peer `~1.1.0` 的发布版 1.1.0 四个都没有（registry tarball 双向复核），`dsh` CLI 启动即 `SyntaxError`；本文的「核验通过」只覆盖 API 面，实际可用性等上游补发。
 >
@@ -22,7 +22,7 @@
 
 ***
 
-## 一、插件依赖面（详细契约，0.2.3-alpha.3 核验通过）
+## 一、插件依赖面（详细契约，0.3.0-rc.4 核验通过）
 
 ### 1.1 Host 服务（经 `inject` 声明或 `ctx.get` 获取）
 
@@ -57,18 +57,22 @@ interface ShellExecution extends ShellProcess {
 （宿主注入的是它自己的执行器实例）。失败分级：`exitCode === null` 且无 stderr（或 first-cause `timedOut`
 在场）→「命令准备期超时」；有 stderr / 非零退出 → 回显 stderr 原文（无 stderr 时由兜底落 `exit <code>`）。
 探针见 `tests/probe/api-surface.test.js`（抽象面无 `run`/`start`、`result()` 与可空 `exitCode`）与
-`tests/unit/store-shell-execute.test.js`。**方言面（I36）不受影响**：`ShellExecutor` 仍无「我是 bash 还是
-pwsh」的字段，行为探针 + 直连 powershell.exe 兜底照旧。
+`tests/unit/store-shell-execute.test.js`。**方言面（I36）**：0.3.0-rc.4 起 `ShellExecutor` 新增只读
+`get program(): ShellProgram | undefined`（`{ dialect: 'bash' | 'pwsh'; executable: string }`），
+插件行为探针仍只依赖 `resolve`/`execute`、照旧判出 pwsh；该字段可作为后续可选简化，不构成兼容前提。
 
-#### sessions —— 会话注册表（`core/session/src/index.ts`，`SessionStore`）
+#### sessions —— 会话注册表（0.3.0-rc.4 起 `core/session-store` + `core/session-data` 拆包，`SessionStore`）
 
-0.1.2-alpha.1 新增 `seq-ranges` 导出，`get/list/create` 不变（双 tag diff 实证；唯一实质变化是移除事件信封 `ignorable` 校验分支，见 §1.3）。
+0.3.0-rc.4 把原 `dsh-session` 拆为类型/日志包 `dsh-session`、Store 实现包 `dsh-session-store` 与数据 seam
+`dsh-session-data`；服务名仍为 `sessions`，`get/list` 仍是 live 内存 Map。**`Session` 类不再有 `events` 字段**：
+只保留 `snapshotEvents()`（同步、废弃但可用）与 `readEvents()`（异步）——插件读 live 内存事件一律先探
+`snapshotEvents()`，`events` 仅旧版兜底（见 I52）。
 
 ```ts
 class SessionStore {
-  get(id: SessionId): Session | undefined   // live 会话；Session.events 为内存事件数组
+  get(id: SessionId): Session | undefined   // live 会话；Session 无 events，snapshotEvents() 取内存事件
   list(): Session[]
-  create(id?, options?): Session            // 归属调用 fiber，fiber 销毁即移除
+  // create(id?, options?) 已弃用（0.3.0 起统一经 ctx.sessionData / ctx.agents 创建）
 }
 ```
 
@@ -84,6 +88,7 @@ interface ISessions {
 * fork 语义：从 `atSeq` 切出新会话；**不传** **`increaseTitle`** **避免「xxx 2」标题递增（不变量 I6）**；请求的 child-title rename 失败会在创建后抛错
 * **0.2.1-alpha.2 新增可选 `allowMigration`**：仅显式 `false` 且源会话非 live 且持久化 `formatStatus === 'migration-required'` 时抛 `SessionForkError` 拒绝（侧栏「先打开原会话」迁移提示同源）；插件不传 → 保持 Host 默认允许迁移
 * **0.2.3-alpha.3 新增可选 `origin?: 'side'`**（侧栏对话插件用）：`'side'` 才把来源记为 `parentSession`，缺省创建普通会话；`SessionHeader.origin` 随之由 `'subagent'` 放宽为 `'subagent' | 'side'`。插件不传，且只用 `origin === 'subagent'` 跳过子智能体会话的快照 → `side` 会话照常拍快照。Host 切点仍是 `atSeq ?? latestCompletedPrefixBoundary(source.events)`，`buildForkSeed` 未变
+* **0.3.0-rc.4 实现下移**：`ISessions.fork` 签名与边界校验逐字未变；seed 构造从 Host 控制器移到 `dsh-session-data` 的 `buildForkCreation(source, childId, options)`（`source.data.fork(childId, { at: boundary, meta })` → `buildForkSeed(events, at)` / `inheritedEventCount = at + 1` / `parentSource { sessionId, endSeq }`）。`SessionHeader.origin` 类型放宽为 `'subagent' | 'side' | 'rewind'`（官方 rewind 插件已在 0.3.0-alpha.1 移除，既有 rewind 会话仍按普通会话可读）；插件只以 `=== 'subagent'` 跳过子智能体快照，其余照常拍快照
 
 * 归档会话仅从分组表面隐藏（I7），fork 链由插件 lineage.json 自行记录
 
@@ -93,10 +98,12 @@ interface ISessions {
 interface SessionQueryEngine {
   listSessions(signal?): Promise<SessionRecord[]>            // 目录级 header 枚举，不触碰全量日志
   readSession(sessionId): Promise<SessionLogSnapshot>        // 整日志解压（10 秒级），冷会话兜底
+  observeSession?(sessionId, options?): Promise<SessionObservation>  // 全量逻辑日志观测租约（含继承前缀，Symbol.dispose 释放）
   // 另有 search/trace 等搜索 API（插件未用）
 }
 interface SessionRecord { header: SessionHeader; live: boolean; persisted: boolean }
-interface SessionLogSnapshot { session: SessionHeader; events: SessionEvent[] }
+interface SessionLogSnapshot { session: SessionHeader; events: readonly SessionEvent[] }
+interface SessionObservation { header: SessionHeader; events: readonly SessionEvent[]; /* ... */ }
 ```
 
 * 0.1.2-alpha.1：`readSession` 增加 persistence repair + replay validation（截断尾部自动修复并警告），返回形状不变
@@ -465,6 +472,6 @@ workspace/changes(*新)  team/mode(*新)
 1. **契约对比**（一次升级只做一遍）：**类型源 diff 核对法**——插件对官方 API 的依赖面已契约化为 `src/types/dsh-contract.ts`（Host 依赖面，含两个 ambient 模块）与 `src/types/client-contract.ts`（Client slot/`__ModuleLoader__`/服务），升级时以这两文件为**单一类型源**，逐节对照新旧 tag 的官方 `.d.ts`/产物 diff，类型与官方不一致处即升级断点；`conversation.chat.node` 声明位置可能在包重组后迁移（历史上曾发生 `ui-conversation` → `ui-chat`），先 `git/trees` 搜 slot 名再 diff。compare API 截断 300 文件不可用，用 `contents/trees` API 逐文件拉。
 2. **机器化断言**：`npm run test:probe`（官方字段假设）→ `npm run verify:host`（装配门禁）→ `npm run check:dsh`（版本巡检；镜像漂移提醒后重拉 `docs/reference/` 并更新其头部「归档 dsh 版本」）。
 3. **实弹冒烟**：中文路径工作区发消息 → 撤回（清单/文件恢复/对话回退/标题不变）→ 设置页快照管理。新 UI 机制（如 0.1.2 的 turn-process 折叠、字号调节）重点确认插件 UI 可见性与视觉协调。
-4. **台账**：核查结论对照 `docs/compat-audit.md` I1-I48 定点更新，发现失效项补「失效症状 + 复查动作」。
+4. **台账**：核查结论对照 `docs/compat-audit.md` I1-I52 定点更新，发现失效项补「失效症状 + 复查动作」。
 
-> **版本核验记录归口**：历次版本（含最新 **0.2.3-alpha.1**，2026-11-22：零破坏零改码——包集合 337 → 349，`sessions.fork` 公开签名与切点语义未变、`parentSource` 只是持久化层内部 seam；会话状态新包不触插件；六条 `dsh-*` peer 必须追加 `>=0.2.3-alpha.1 <0.3.0` 段（npm prerelease 门槛），其余不追加；镜像 13 源中 4 份有差异且不落消费面）的核查记录见 [compat-audit.md](./compat-audit.md) 头部核验段与 [upgrade-assessments/](./upgrade-assessments/)；本文只保留当前版本的核验状态与一直成立的事实，不堆叠历史记录。
+> **版本核验记录归口**：历次版本（含最新 **0.3.0-rc.4**，2026-12-18：跨五版合并增量——一处真实破坏 `Session.events` 移除已修（统一走 `snapshotEvents()` 优先）、`sessions.fork` 签名与切点未变而 seed 下移 SessionData、`SessionStore` 拆包到 `dsh-session-store`、`ShellExecutor` 新增 `program` getter；六条 `dsh-*` peer 追加 `>=0.3.0-rc.4 <0.4.0`，cordis/schemastery/react 无需再动；镜像 13 源中 4 份差异且不落消费面）的核查记录见 [compat-audit.md](./compat-audit.md) 头部核验段与 [upgrade-assessments/](./upgrade-assessments/)；本文只保留当前版本的核验状态与一直成立的事实，不堆叠历史记录。

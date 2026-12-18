@@ -108,11 +108,10 @@ export interface SessionHeader {
 export interface Session {
   id: string
   header?: SessionHeader
-  // 0.1.5-rc.1 实测：会话对象只暴露 snapshotEvents()，无 events 访问器——
-  // 读内存事件一律先探 snapshotEvents，events 是旧版字段（读到即用，
-  // 读不到落磁盘降级链）。
-  snapshotEvents?(): SessionEvent[]
-  events?: SessionEvent[]
+  // 0.3.0-rc.4 核验：新版 Session 类只暴露 snapshotEvents() / readEvents()，
+  // events 字段彻底移除——读内存事件必须先探 snapshotEvents（events 仅旧版兜底）。
+  snapshotEvents?(): readonly SessionEvent[]
+  events?: readonly SessionEvent[]
 }
 
 export interface SessionStore {
@@ -147,14 +146,14 @@ export interface SessionRecord {
 
 export interface SessionLogSnapshot {
   session: SessionHeader
-  events: SessionEvent[]
+  events: readonly SessionEvent[]
 }
 
 // observeSession 的观测租约：events 是全量逻辑日志（含 fork 继承前缀）。官方在
 // 租约上装 Symbol.dispose，本文件不建模符号键（ES2022 lib 无该类型），释放由
 // snapshots.ts 的 disposeLease 运行时探测。
 export interface SessionObservationLease {
-  events?: SessionEvent[]
+  events?: readonly SessionEvent[]
 }
 
 export interface SessionQueryEngine {

@@ -207,7 +207,7 @@ export interface CutSeqScan {
 }
 
 // 在事件序列里找“该消息之前最近一次 turn/end 的 seq”。
-export function scanCutSeqDetail(events: SessionEvent[], messageId: string): CutSeqScan {
+export function scanCutSeqDetail(events: readonly SessionEvent[], messageId: string): CutSeqScan {
   let anchor = -1
   for (let i = 0; i < events.length; i++) {
     const e = events[i]
@@ -224,7 +224,7 @@ export function scanCutSeqDetail(events: SessionEvent[], messageId: string): Cut
   return { cut: null, found: true }
 }
 
-export function scanCutSeq(events: SessionEvent[], messageId: string): number | null {
+export function scanCutSeq(events: readonly SessionEvent[], messageId: string): number | null {
   return scanCutSeqDetail(events, messageId).cut
 }
 
@@ -241,7 +241,7 @@ export function scanCutSeq(events: SessionEvent[], messageId: string): number | 
 // updateQueue 的寻址键（0.1.5-rc.1 实测——直删返回 accepted，重复删返回
 // queue-item-not-found）。Client 拿到子会话 id 后按这些 id 直删，不读队列
 // 快照、不做匹配；rpcId 匹配依赖队列帧到达时机，实测 30 秒窗口内可整段落空。
-export function scanStaleQueueItemIds(events: SessionEvent[], cutSeq: number | null): string[] {
+export function scanStaleQueueItemIds(events: readonly SessionEvent[], cutSeq: number | null): string[] {
   if (!Array.isArray(events)) return []
   if (typeof cutSeq !== 'number' || !Number.isFinite(cutSeq)) return []
   const out: string[] = []
@@ -262,13 +262,15 @@ export function scanStaleQueueItemIds(events: SessionEvent[], cutSeq: number | n
   return out
 }
 
-// 读一个 live 会话的内存事件：0.1.5-rc.1 起会话对象暴露 snapshotEvents()，
-// events 是旧版字段。两者都探测，都拿不到返回 null——调用侧据此落磁盘降级链。
-function liveEventsOf(live: { snapshotEvents?(): SessionEvent[]; events?: SessionEvent[] } | undefined): SessionEvent[] | null {
+// 读一个 live 会话的内存事件：0.3.0-rc.4 起会话类彻底无 events 字段、只留
+// snapshotEvents()；events 仅旧版字段。两者都探测，都拿不到返回 null——调用侧据此落磁盘降级链。
+function liveEventsOf(live: { snapshotEvents?(): readonly SessionEvent[]; events?: readonly SessionEvent[] } | undefined): readonly SessionEvent[] | null {
   if (!live) return null
   if (typeof live.snapshotEvents === 'function') {
-    const events = live.snapshotEvents()
-    if (Array.isArray(events)) return events
+    try {
+      const events = live.snapshotEvents()
+      if (Array.isArray(events)) return events
+    } catch (error) { /* 读取失败落旧字段与磁盘降级链 */ }
   }
   return Array.isArray(live.events) ? live.events : null
 }
@@ -1055,9 +1057,10 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
     const cacheKey = String(sessionId) + '\u0000' + String(messageId)
     if (state.cutSeqCache.has(cacheKey)) return state.cutSeqCache.get(cacheKey) || null
     let result: number | null = null
-    const live = sessions.get(sessionId)
-    if (live && Array.isArray(live.events)) {
-      result = scanCutSeq(live.events, messageId)
+    // 0.3.0-rc.4 起 Session 无 events 字段，统一经 liveEventsOf（snapshotEvents 优先）
+    const liveEvents = liveEventsOf(sessions.get(sessionId))
+    if (liveEvents) {
+      result = scanCutSeq(liveEvents, messageId)
     } else {
       const query = ctx.get<SessionQueryEngine>('sessionQuery')
       if (query) {

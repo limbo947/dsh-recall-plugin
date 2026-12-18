@@ -21,10 +21,10 @@ const EVENTS = [
   { seq: 13, type: 'user/message', data: { id: 'm-own' } },
 ]
 
-function makeSnaps(query) {
+function makeSnaps(query, live) {
   const state = { cutSeqCache: new Map() }
   const ctx = {
-    sessions: { get: () => null },
+    sessions: { get: () => live || null },
     get: (name) => (name === 'sessionQuery' ? query : undefined),
   }
   const snaps = createSnapshots(ctx, { state, scripts: {} }, { baseExcludes: [] })
@@ -96,5 +96,27 @@ describe('resolveCutSeq 读取面降级（I33）', () => {
     const query = { readSession: async () => { throw new Error('read boom') } }
     const { snaps } = makeSnaps(query)
     expect(await snaps.resolveCutSeq('s1', 'm-inherited')).toBe(null)
+  })
+
+  it('0.3.0-rc.4 live 会话只有 snapshotEvents()（无 events）→ 直接走内存，不读磁盘', async () => {
+    let disk = 0
+    const live = { snapshotEvents: () => EVENTS }
+    const query = {
+      readSession: async () => { disk++; return { events: EVENTS } },
+      observeSession: async () => { disk++; return { events: EVENTS } },
+    }
+    const { snaps } = makeSnaps(query, live)
+    expect(await snaps.resolveCutSeq('s1', 'm-inherited')).toBe(10)
+    expect(await snaps.resolveCutSeq('s1', 'm-own')).toBe(12)
+    expect(disk).toBe(0)
+  })
+
+  it('旧版 live 会话只有 events 字段 → 仍走内存', async () => {
+    let disk = 0
+    const live = { events: EVENTS }
+    const query = { readSession: async () => { disk++; return { events: EVENTS } } }
+    const { snaps } = makeSnaps(query, live)
+    expect(await snaps.resolveCutSeq('s1', 'm-own')).toBe(12)
+    expect(disk).toBe(0)
   })
 })

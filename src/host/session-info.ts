@@ -26,19 +26,21 @@ export interface SessionInfoApi {
 }
 
 // 从事件序列里取最新一条 session/title（倒序，标题事件通常靠后）
-export function titleFromEvents(events: SessionEvent[] | null | undefined): string | null {
+export function titleFromEvents(events: readonly SessionEvent[] | null | undefined): string | null {
   if (!Array.isArray(events)) return null
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i]
+  const list = events as readonly SessionEvent[]
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i]
     if (e && e.type === 'session/title' && e.data && typeof e.data.title === 'string' && e.data.title) return e.data.title
   }
   return null
 }
 
 // 从事件序列里取指定用户消息的纯文本（text 块拼接）
-export function messageTextFromEvents(events: SessionEvent[] | null | undefined, messageId: string | null | undefined): string | null {
+export function messageTextFromEvents(events: readonly SessionEvent[] | null | undefined, messageId: string | null | undefined): string | null {
   if (!Array.isArray(events) || !messageId) return null
-  for (const e of events) {
+  const list = events as readonly SessionEvent[]
+  for (const e of list) {
     if (e && e.type === 'user/message' && e.data && String(e.data.id) === String(messageId)) {
       const blocks = Array.isArray(e.data.content) ? e.data.content : []
       const text = blocks
@@ -57,14 +59,25 @@ export function createSessionInfo(ctx: SessionInfoCtx): SessionInfoApi {
   // 消息文本缓存：null 也缓存（避免无文本消息每次刷新重复解压冷日志）
   const messageTexts = new Map()
 
+  // 0.3.0-rc.4 起 Session 不再有 events 字段，只保留 snapshotEvents()；旧版
+  // 只认 events。两条都探，拿不到才落磁盘降级链。
+  function liveEventsOf(live: Session | undefined): readonly SessionEvent[] | null {
+    if (!live) return null
+    if (typeof live.snapshotEvents === 'function') {
+      const events = live.snapshotEvents()
+      if (Array.isArray(events)) return events
+    }
+    return Array.isArray(live.events) ? live.events : null
+  }
+
   function liveMessageTextFast(sessionId: string | null | undefined, messageId: string | null | undefined): string | null {
     if (!sessionId || !messageId) return null
     const key = String(sessionId) + '\u0000' + String(messageId)
     if (messageTexts.has(key)) return messageTexts.get(key)
     let text = null
     try {
-      const live = ctx.sessions.get(sessionId)
-      if (live) text = messageTextFromEvents(live.events, messageId)
+      const events = liveEventsOf(ctx.sessions.get(sessionId))
+      if (events) text = messageTextFromEvents(events, messageId)
     } catch (error) { text = null } // 读取抛错按无文本且不缓存（下次刷新重试）
     if (text !== null) messageTexts.set(key, text)
     return text
@@ -75,8 +88,8 @@ export function createSessionInfo(ctx: SessionInfoCtx): SessionInfoApi {
     if (sessionTitles.has(sessionId)) return sessionTitles.get(sessionId)
     let t = null
     try {
-      const live = ctx.sessions.get(sessionId)
-      if (live) t = titleFromEvents(live.events)
+      const events = liveEventsOf(ctx.sessions.get(sessionId))
+      if (events) t = titleFromEvents(events)
     } catch (error) { t = null } // 读取抛错按无标题且不缓存（下次刷新重试）
     if (t !== null) sessionTitles.set(sessionId, t)
     return t

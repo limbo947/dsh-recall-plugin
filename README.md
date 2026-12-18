@@ -5,7 +5,7 @@
 [![npm version](https://img.shields.io/npm/v/dsh-recall-plugin?style=flat-square&label=npm&color=3178C6)](https://www.npmjs.com/package/dsh-recall-plugin)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-recall-plugin?style=flat-square&label=downloads&color=1F883D)](https://www.npmjs.com/package/dsh-recall-plugin)
 ![License](https://img.shields.io/badge/license-MIT-blue)
-[![DSH](https://img.shields.io/badge/DSH-0.2.3--alpha.3-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.3)
+[![DSH](https://img.shields.io/badge/DSH-0.3.0--rc.4-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)
 
 在任意一条你发过的消息下方点「↶ 撤回」——**工作区文件和对话历史一起回到那条消息发出之前的状态**。
 
@@ -88,7 +88,7 @@
 
 - git CLI：未安装时撤回按钮不出现（页面顶部会提示安装 git），不影响 DSH 运行。
 - shell：Windows 上 PowerShell 5.1 / 7 均可；Linux/macOS 需 bash。
-- DSH 版本：`0.1.2-alpha.1` 至 `0.2.3-alpha.3`；已核验 minor 线内的后续版本自动放行，未核验的新 minor 线会被启动期兼容门禁拦截（开窗机制见下方折叠块）。`0.2.3-alpha.1` 是上游装坏的一版（`dsh` CLI 启动即 `SyntaxError`），`0.2.3-alpha.3` 已修复。另外，DSH 自 `0.2.3-alpha.2` 起要求 Node.js `^24.22.3 || >=26.13.1`——这是 DSH 对运行环境的要求，与本插件的 Node ≥ 20 无关。
+- DSH 版本：`0.1.2-alpha.1` 至 `0.3.0-rc.4`（0.3.0 线以 rc.4 为核验基线）；已核验 minor 线内的后续正式版自动放行，未核验的新 minor 线会被启动期兼容门禁拦截（开窗机制见下方折叠块）。`0.2.3-alpha.1` 是上游装坏的一版（`dsh` CLI 启动即 `SyntaxError`），`0.2.3-alpha.3` 已修复；`0.3.0-rc.4` 正常。另外，DSH 自 `0.2.3-alpha.2` 起要求 Node.js `^24.22.3 || >=26.13.1`——这是 DSH 对运行环境的要求，与本插件的 Node ≥ 20 无关。
 - **0.1.7-alpha.1 是破坏性版本**（shell 执行与 settings 面接口更换），插件内置双分支共存适配：同一发布同时兼容 0.1.2–0.1.6 各线与 0.1.7+，老版本 DSH 上行为不变。
 - `0.1.1-rc.2` 及更早不支持：那条线的客户端运行时没有 `sessions`/`workspaces`/`uiWorkspace` 服务，插件 UI 会静默不渲染。
 
@@ -98,10 +98,10 @@
 peerDependencies 按 minor 版本线开窗，与 `dsh.compatibility.dshReleases` 声明一致：
 
 ```
->=0.1.2-alpha.1 <0.1.3 || >=0.1.3-alpha.1 <0.1.4 || >=0.1.5-alpha.1 <0.1.6 || >=0.1.6-alpha.1 <0.1.7 || >=0.1.7-alpha.1 <0.1.8 || >=0.2.0-rc.1 <0.2.1 || >=0.2.1-alpha.1 <0.3.0 || >=0.2.2-alpha.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0
+>=0.1.2-alpha.1 <0.1.3 || >=0.1.3-alpha.1 <0.1.4 || >=0.1.5-alpha.1 <0.1.6 || >=0.1.6-alpha.1 <0.1.7 || >=0.1.7-alpha.1 <0.1.8 || >=0.2.0-rc.1 <0.2.1 || >=0.2.1-alpha.1 <0.3.0 || >=0.2.2-alpha.1 <0.3.0 || >=0.2.3-alpha.1 <0.3.0 || >=0.3.0-rc.4 <0.4.0
 ```
 
-每条线以首个核验版本为下限、上界开到下一 minor（0.2.1 / 0.2.2 / 0.2.3 段上限均放宽到 `<0.3.0`，0.2 全线正式版自动放行），同线内后续 prerelease/正式版自动放行、无需改 peer 声明。0.2.0 / 0.2.1 / 0.2.2 / 0.2.3 每条线都必须显式开窗：npm 的 prerelease 门槛要求同 tuple 且带 prerelease 的比较器，既有 `<0.1.8` 段放行不了 `0.2.0-rc.1`、`<0.2.1` 段放行不了 `0.2.1-alpha.1`，`>=0.2.2-alpha.1 <0.3.0` 同样放行不了 `0.2.3-alpha.1`（首个 0.2.3 核验版本，2026-11-22）。DSH 自身的启动门禁用 `semver.satisfies(..., { includePrerelease: true })`，比 npm 宽——同一份范围在门禁侧放行、在 `npm install` 侧会报 peer 不满足，故仍须按线开窗。
+每条线以首个核验版本为下限、上界开到下一 minor（0.2.1 / 0.2.2 / 0.2.3 / 0.3.0 段上限均放宽到下一 minor，对应线全线正式版自动放行），同线内后续 prerelease/正式版自动放行、无需改 peer 声明。0.2.0 / 0.2.1 / 0.2.2 / 0.2.3 / 0.3.0 每条线都必须显式开窗：npm 的 prerelease 门槛要求同 tuple 且带 prerelease 的比较器，既有 `<0.1.8` 段放行不了 `0.2.0-rc.1`、`<0.2.1` 段放行不了 `0.2.1-alpha.1`，`>=0.2.2-alpha.1 <0.3.0` 同样放行不了 `0.2.3-alpha.1`（2026-11-22），既有 `<0.3.0` 段也放行不了 `0.3.0-rc.4`（首个 0.3.0 核验版本，2026-12-18）。DSH 自身的启动门禁用 `semver.satisfies(..., { includePrerelease: true })`，比 npm 宽——同一份范围在门禁侧放行、在 `npm install` 侧会报 peer 不满足，故仍须按线开窗。
 
 </details>
 
@@ -327,7 +327,7 @@ pnpm install
 
 - `npm test`：纯逻辑单测（vitest，41 个文件 524 例，无 DSH 依赖，CI 与本地同跑）——配置解析、快照解析器、救援编排、错误分类、磁盘格式守卫、操作意图 journal、撤回终态事件上报组装、i18n 词典与 key 漏配扫描、脚本模板同名导出契约、执行通道双分支与失败分级、settings 双代桥接、产物 root 与快照总量护栏、撤回 scope 分流、客户端纯函数、发布包内容布局、快照索引持久化、存储上限与保留天数等；
 - `npm run test:client`：client 组件测试（vitest + jsdom，9 个文件 121 例，CI 同跑）——撤回节点主链（preview→execute→fork→回填）与终态事件上报、编辑卡提交链与官方内容投影、版本家族登记与翻页、快照管理树与删除流、配置/排除卡片错误路径、logger 开关矩阵、zh/en 双语渲染链；断言只锁行为与结构（className / aria / 请求载荷），不锁文案字面量；
-- `npm run test:probe`：官方 API 字段探针（3 个文件 66 例，依赖本机 dsh 安装；dsh 升级后本地必跑）——钉住 `renderMessageImages`/`node`/`cwd`、`sessions.fork` 的 `atSeq`/`increaseTitle` 与切点锚点、`listSessions` 记录结构、`AgentRegistry`、shell 执行接缝（`execute`/`ShellExecution.result`）、settings 面（`SettingsForms`/profile 条目 id/volatile 门槛）、输入区写入链（`setDraft`/`addAttachments`/`submit`/`snapshot`/`createDrafts`）与 `loader/volatile-update`/`Fiber.entry` 形状等字段，违反即红；
+- `npm run test:probe`：官方 API 字段探针（3 个文件 68 例，依赖本机 dsh 安装；dsh 升级后本地必跑）——钉住 `renderMessageImages`/`node`/`cwd`、`sessions.fork` 的 `atSeq`/`increaseTitle` 与切点锚点、`listSessions` 记录结构、`AgentRegistry`、shell 执行接缝（`execute`/`ShellExecution.result`）、settings 面（`SettingsForms`/profile 条目 id/volatile 门槛）、输入区写入链（`setDraft`/`addAttachments`/`submit`/`snapshot`/`createDrafts`）与 `loader/volatile-update`/`Fiber.entry` 形状等字段，违反即红；
 - `npm run verify:host`：装配门禁（依赖本机 dsh 安装）——用真实 cordis 起插件跑两个 pass（旧面桩 + 只给新面的桩），断言 inject 声明、端点注册、Config schema、卸载清理与 settings 面分派，装配回归发版前即可拦截；
 - `npm run typecheck`：`tsc --noEmit` 全量类型检查（含 `tests/types` 编译期契约断言，CI 中置于单测之前）；
 - `npm run build`：host+client 全量打包（改任何 `src/` 后必跑）；`npm run check:dsh`：dsh 版本巡检（发布前）；`npm run check:upgrade`：dsh 升级一键核验门禁（串联 check:dsh + test:probe + verify:host，dsh 升级后必跑）；`npm run check:react19`：React 19 线核验（临时目录装 React 19 跑类型检查与组件测试，不动仓库依赖；dsh 升级后、改 client 后建议跑）。
