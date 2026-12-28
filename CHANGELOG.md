@@ -2,6 +2,26 @@
 
 本文件格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [2.7.0] - 2026-12-29
+
+### 新增
+
+- **多目录工作区全覆盖（I54，DSH 0.4.0+）**：会话跟随的环境目录从日志最新 `environment/change`（缺省回落 `workspaceRegistry.resolveBySession(...).defaultEnvironmentId`）读取，其余目录按官方 `usableDirectories` 同规过滤后逐目录独立影子仓库/存储；快照、预览合并 diff（其余目录绝对路径）、回退、救援、意图崩溃恢复、跨会话忙态检查（`agentBusy` 对运行中 agent 取全部覆盖目录）、manage/maintenance 删除与保留/上限清理全部覆盖多目录。`SnapshotInfo`/`IndexEntry`/`RecallIntent` 新增可选 `roots`（仅多于一个目录时落盘，旧条目缺省单根）；主/其余 store 的索引均可还原多根条目。旧版 dsh 或单目录工作区行为逐字不变。
+
+### 修复
+
+- **dsh 0.4.0-rc.1 客户端 `timer` 服务键迁移致全部 UI 静默消失（已修）**：0.4.0-alpha.2 / Cordis 4.3 起官方 timer 服务以 `std:timer` 注册并移除 `ctx.timer`，插件 client 入口仍声明 `inject: [..., 'timer']` → 整个 client fiber 永远 pending，撤回按钮 / 编辑卡 / 版本翻页器 / 设置卡片全部不渲染且无报错（Host 快照与 `/api/recall/*` 端点照常）。修复：入口移除 `timer` 声明（也不声明 `std:timer`，保持 0.4.0 前各线兼容），复制提示复位改原生 `setTimeout`，`ClientContext` 与测试桩同步去除 timer；新增 client 装配测试 1 例（144）与官方 timer 键探针（探针总数 71）。
+
+### 兼容性
+
+- **dsh 0.4.0-rc.1（1 处高影响破坏已修 + 1 处覆盖限制已补全；其余零行为破坏；兼容声明扩段）**：客户端 `timer` 服务键迁移已按上文修复。`sessions.fork` 公开签名与 `{ sessionId, atSeq? }` 语义未变，Host 实现重构为 `ForkCut` union（显式 `atSeq` → `exact` 只认已存储事件、省略 → `latest-completed-turn` + `throughStandaloneTail`）；`forkSession` 仅从 stored events 选切点，`buildForkCreation` 校验 `at < stored` / `events[at].seq === at` 并复用 `endSeq = at + 1`；子会话自动挂回来源工作区。插件 `cutSeq` 仍传真实 `turn/end` seq，fork 失败仍降级「仅文件回退」；探针适配新实现。工作区多目录（`workspace` v3 + `session-environment` + `environment/change`）：官方授权 Agent 改主目录外其余目录，插件已补全多根覆盖（见上文「新增」I54），并新增官方 `workspaceRegistry.environments` / `resolveBySession` / `environment/change` 探针。其余变更（Cordis 关联服务键 `:`、`ctx.on` 仅 EventOptions、`agent/request-error`→`agent/request-finish`、`agents.create`/`AgentFactory.start`、Agent/SubAgent 导出移除、`MessageSourceMap` 迁 `/types`、工具注册表/PTC、workflow/Ralph 移除、Forge 拆六服务、`workspace/session-stop` 改 `{ sessionIds }`、`SessionPersistence.capabilities/reserveDeletion`、压缩检查点 `compact-checkpoint` 不触发快照、pi-ai 1.12、Node 要求）均不在插件消费面；Windows 并发创建 Session 列表读取修复为正向。**六条 `dsh-*` peer 追加 `>=0.4.0-rc.1 <0.5.0`**；cordis `4.3.0` / schemastery `3.21.0` / react 均命中既有 peer 段；`dshReleases` 补 `0.4.0-rc.1`。核验见 [docs/upgrade-assessments/dsh-0.4.0-rc.1.md](docs/upgrade-assessments/dsh-0.4.0-rc.1.md)，契约文档、镜像 13 源（9 同 4 异）与 README 双语已同步。
+
+### 测试
+
+- `tests/unit/multi-root.test.js`（新增 24 例）：I54 多目录环境目录过滤、runtime `resolveRoots`/`rootsOfSession`（真实临时目录）、多根捕获/索引往返/合并 diff/回退/救援、execute 多根安全快照与意图 roots、`agentBusy`、intent-journal 多目录恢复、maintenance 多 store 清理。
+- `tests/probe/api-surface.test.js`：fork 切点 3 条适配 `ForkCut` / stored-only / `endSeq` 新实现（保留旧线分支）；新增官方 timer 服务键与插件入口 inject 探针、官方 `workspaceRegistry.environments` / `resolveBySession` / 环境资源与 `environment/change` 声明探针（71）。
+- `tests/client/app.test.ts`：新增 client 入口 `inject` 清单断言（不含旧 `timer` 与新 `std:timer`，client 144）。
+
 ## [2.6.10] - 2026-12-18
 
 ### 变更
