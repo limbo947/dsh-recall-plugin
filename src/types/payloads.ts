@@ -31,6 +31,9 @@ export interface IndexEntry {
   // issue #31：false = 仅消息记录（无文件树、无 tag）。只在 false 时落盘，
   // 缺省视为 true——旧索引、旧版本插件读新索引都走这条默认
   files?: boolean
+  // I54：多目录快照覆盖的全部目录（主目录在首）；只在多于一个目录时落盘，
+  // 缺省等价 [root]。旧版本插件忽略未知字段、读侧缺省回落单根
+  roots?: string[]
 }
 
 // lineage.json 条目（snapshots.js recordLineage 写入侧，F1 fork 撤回链）
@@ -52,6 +55,9 @@ export interface RecallIntent {
   safetyOk: boolean
   phase: 'rollback' | 'rescue'
   time: number
+  // I54：多目录回退覆盖的全部目录（含主目录）；只在多于一个目录时写入，
+  // 单根记录形状与旧版逐字一致
+  roots?: string[]
 }
 
 // root.txt 内容（store 级元数据：工作区绝对路径；store 目录名是 root 的

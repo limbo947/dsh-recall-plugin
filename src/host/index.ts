@@ -27,6 +27,7 @@ import { createRoutesManage } from './routes-manage.js'
 import { createIntentJournal } from './intent-journal.js'
 import { createEnsureRootReady } from './root-ready.js'
 import { createQueues } from './queues.js'
+import { createAgentBusy } from './agent-busy.js'
 import * as dshSettings from '@deepseek-ai/dsh-settings'
 import * as E from './errors.js'
 import type { HostContext, SessionQueryEngine } from '../types/dsh-contract.js'
@@ -153,44 +154,10 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
     await Promise.all(workers)
   }
 
-  // 归一化 cwd/root 路径用于跨会话同工作区比对：Windows 大小写不敏感 +
-  // 去掉尾部分隔符，避免 D:\Foo 与 d:\foo\ 误判为不同目录。
-  function normalizeWorkdir(path: string): string {
-    if (!path) return ''
-    let p = String(path)
-    return (process.platform === 'win32' ? p.toLowerCase() : p).replace(/[\\/]+$/, '')
-  }
-
-  // 回退前重保护检查（P0-1）：目标工作区有 agent 正在跑时拒绝预览/撤回。
-  // 保守策略——不做自动取消，仅拦下操作并提示先停止。守卫式访问只为防御
-  // 「未来版本改名 / agent 服务未装配」，失败视为「不忙」（fail-open）。
-  function agentBusy(sessionId: string | null, root: string | null): boolean {
-    let reg = null
-    try { reg = ctx.agents } catch (error) { return false } // 服务缺席按不忙（fail-open，见上方注释）
-    if (!reg) return false
-    try {
-      if (typeof reg.list === 'function') {
-        for (const agent of reg.list()) {
-          if (!agent || agent.status !== 'running') continue
-          // 发起会话自身的 agent（覆盖最常见场景：本会话 agent 在跑）
-          if (sessionId && String(agent.id) === String(sessionId)) return true
-          // 跨会话同工作区：另一会话的 agent 在同一个目录跑也会被文件回退波及。
-          // 目录优先取 workingDirectory 现值——0.2.3+ 会话可被 Host 移进工作树，
-          // 那时 header.cwd 只剩不可变的原项目，按它比对会漏掉同一工作树里的
-          // 另一个 agent；服务缺席（旧版 dsh）回落 header.cwd。
-          const sess = agent.session
-          const cwd = sess ? (rt.currentDirOf(sess) || (sess.header && sess.header.cwd)) : null
-          if (root && cwd && normalizeWorkdir(cwd) === normalizeWorkdir(root)) return true
-        }
-        return false
-      }
-      if (sessionId && typeof reg.get === 'function') {
-        const agent = reg.get(sessionId)
-        return Boolean(agent && agent.status === 'running')
-      }
-    } catch (error) { /* fail-open */ }
-    return false
-  }
+  // 回退前重保护检查（P0-1 + I54）：目标工作区（主目录与多目录环境的其余
+  // 目录）有 agent 正在跑时拒绝预览/撤回。实现见 agent-busy.ts（守卫式访问
+  // agents 服务、对方会话全部目录求交），这里只装配。
+  const agentBusy = createAgentBusy(ctx, rt)
 
   // 枚举当前全部已知 exclude 文件并按路径去重。exclude-get 直接消费结果；
   // exclude-set 用它做路径白名单校验，堵死「借 API 写任意文件」的通道。
@@ -237,6 +204,11 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
     for (const session of ctx.sessions.list()) {
       const cwd = session && session.header && session.header.cwd
       if (cwd) cwds.add(cwd)
+      // I54：多目录工作区环境的其余目录也要进全集（降级存储时它们的
+      // .dsh-recall-snapshots 才会被 dump/删除覆盖）
+      if (typeof rt.rootsOfSession === 'function') {
+        for (const r of rt.rootsOfSession(session)) if (r) cwds.add(r)
+      }
     }
     try {
       const querySvc = ctx.get<SessionQueryEngine>('sessionQuery')
@@ -244,6 +216,10 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
         for (const record of await querySvc.listSessions()) {
           const cwd = record && record.header && record.header.cwd
           if (cwd) cwds.add(cwd)
+          const id = record && record.header && record.header.id
+          if (id && typeof rt.rootsOfSession === 'function') {
+            for (const r of rt.rootsOfSession({ id, header: record.header })) if (r) cwds.add(r)
+          }
         }
       }
     } catch (error) { /* 冷元数据不可用时退回 live 注册表 */ }
@@ -271,7 +247,7 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
 
   // 磁盘反查某快照归属的 store：dump 全部 index 后按 id 查找。delete 的
   // 兜底路径用它消灭「列表可见但内存缺失 ⇒ 误报不存在」。
-  async function locateSnapshotOnDisk(id: string): Promise<{ store: StoreInfo; root: string } | null> {
+  async function locateSnapshotOnDisk(id: string): Promise<{ store: StoreInfo; root: string; roots?: string[] } | null> {
     if (!id) return null
     // dump 失败这里降级为「找不到」：失败原因已进最近错误，单条删除还有内存命中
     // 路径，不该因为一次枚举失败把用户挡在错误码前
@@ -285,12 +261,18 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
       const hit = (info.entries || []).find((e) => e && e.id === id)
       if (!hit) continue
       // root 优先取 root.txt 权威值（info.root），index.json 条目的 hit.root
-      // 可能有丢反斜杠的历史坏数据（否则解析到错误 hash 的 store 删错目录）
-      const root = info.root || hints.get(dir) || (typeof hit.root === 'string' && hit.root) || null
+      // 可能有丢反斜杠的历史坏数据（否则解析到错误 hash 的 store 删错目录）；
+      // I54 多目录条目的 hit.root 是主目录权威值（本 store 可能只是其余目录
+      // 的副本，root.txt 写的是该其余目录）
+      const multiRoot = Array.isArray(hit.roots) && hit.roots.length > 1 && typeof hit.root === 'string' && hit.root ? hit.root : null
+      const root = multiRoot || info.root || hints.get(dir) || (typeof hit.root === 'string' && hit.root) || null
       if (!root) continue
+      const roots = Array.isArray(hit.roots) && hit.roots.length > 1
+        ? hit.roots.filter((r): r is string => typeof r === 'string' && r !== '')
+        : undefined
       try {
         const store = await rt.resolveStore(root)
-        if (store) return { store, root }
+        if (store) return roots && roots.length > 1 ? { store, root, roots } : { store, root }
       } catch (error) { /* 单个 root 解析失败继续找 */ }
     }
     return null
@@ -300,27 +282,36 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
   // 批量删除使用。去重只按 id——同一消息 ID 全局唯一。
   async function collectAllSnapshotRecords() {
     const records = new Map()
-    function add(id: string, root: string | null, sessionId: string | null, time: unknown): void {
+    function add(id: string, root: string | null, sessionId: string | null, time: unknown, roots?: unknown): void {
       if (!id || typeof id !== 'string') return
+      let rootList: string[] | undefined
+      if (Array.isArray(roots)) {
+        const list: string[] = []
+        for (const r of roots) if (typeof r === 'string' && r && list.indexOf(r) < 0) list.push(r)
+        if (list.length > 1) rootList = list
+      }
       const old = records.get(id)
       if (!old) {
-        records.set(id, {
+        const rec: { id: string; root: string | null; sessionId: string | null; time: number; roots?: string[] } = {
           id,
           root: root || null,
           sessionId: sessionId || null,
           time: typeof time === 'number' ? time : 0
-        })
+        }
+        if (rootList) rec.roots = rootList
+        records.set(id, rec)
         return
       }
       // 同一消息 ID 可能出现磁盘先占位、内存后补全的情况：用更全的
       // root/sessionId/time 覆盖旧值，避免树形节点归到「未知」导致批量
       // 删除按工作区/会话匹配不到。
       if (!old.root && root) old.root = root
+      if (!old.roots && rootList) old.roots = rootList
       if (!old.sessionId && sessionId) old.sessionId = sessionId
       if (!old.time && time) old.time = time
     }
     for (const [id, s] of state.snapshots.entries()) {
-      if (s) add(id, s.root, s.sessionId, s.time)
+      if (s) add(id, s.root, s.sessionId, s.time, s.roots)
     }
     const dump = await dumpStores()
     const hints = new Map()
@@ -332,8 +323,11 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
       for (const e of info.entries || []) {
         if (!e || typeof e.id !== 'string') continue
         // root 优先取 root.txt 权威值（info.root）——index.json 条目的 e.root
-        // 可能带历史丢反斜杠的坏数据（删除/展示按错误 root 解析错 store）
-        add(e.id, baseRoot || (typeof e.root === 'string' && e.root) || null, e.sessionId, e.time)
+        // 可能带历史丢反斜杠的坏数据（删除/展示按错误 root 解析错 store）；
+        // I54 多目录条目例外：e.root 是主目录权威值，其余目录 store 的
+        // root.txt 指向该其余目录，不能拿来当快照归属 root
+        const entryHasRoots = Array.isArray(e.roots) && e.roots.length > 1 && typeof e.root === 'string' && e.root
+        add(e.id, entryHasRoots ? e.root : (baseRoot || (typeof e.root === 'string' && e.root) || null), e.sessionId, e.time, e.roots)
       }
     }
     return records
@@ -356,19 +350,29 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
       const d = await snaps.diffFor(messageId)
       return Boolean(d && d.total === 0 && d.changes.length === 0)
     },
-    resetToSafety: async (store, safetyId, root) => {
+    resetToSafety: async (store, safetyId, root, roots) => {
       // 与 rescueRollback 同款复位：rescueScript（reset --hard 完整 tag 名）
       // + RESCUE_OK 哨兵校验；失败按 false 交 journal 记录（保留记录、下次
       // 启动重试），不在这里编排手动命令——逃生门在撤回结果面板里。
-      try {
-        const out = await rt.runShell(rt.scripts.rescueScript(root, store, state.gitExe || '', 'snap-' + safetyId), { timeoutMs: 600000, stdoutMaxBytes: 65536 })
-        return String(out || '').indexOf('RESCUE_OK') >= 0
-      } catch (error) {
-        // 复位命令失败：交 journal 统一记录（fail-loud），此处不重复告警
-        return false
+      // I54：多目录意图对每个覆盖目录都 reset 到各自 store 里的同名安全 tag
+      const list = Array.isArray(roots) && roots.length ? roots : [root]
+      for (const r of list) {
+        let st: StoreInfo | null = r === root ? store : (state.stores.get(r) || null)
+        if (!st) {
+          try { st = await rt.resolveStore(r) } catch (error) { st = null }
+        }
+        if (!st) return false
+        try {
+          const out = await rt.runShell(rt.scripts.rescueScript(r, st, state.gitExe || '', 'snap-' + safetyId), { timeoutMs: 600000, stdoutMaxBytes: 65536 })
+          if (String(out || '').indexOf('RESCUE_OK') < 0) return false
+        } catch (error) {
+          // 复位命令失败：交 journal 统一记录（fail-loud），此处不重复告警
+          return false
+        }
       }
+      return true
     },
-    agentBusy: (root) => agentBusy(null, root),
+    agentBusy: (root, roots) => agentBusy(null, root, roots),
   })
 
   // ---- 根就绪链（预热与 init 共用，in-flight 去重）----
@@ -455,12 +459,18 @@ export function apply(ctx: HostContext, config: ResolvedConfig) {
     // 宁可串行，也不能让同一个仓库并发出两把写锁。
     void (async () => {
       const root = await rt.resolveRoot(session.id)
+      // I54：多目录快照会写主目录与其余目录各自的 store；锁住全部覆盖
+      // 目录的队列，避免与把该其余目录当主目录的会话并发出两把写锁
+      let roots: string[] = root ? [root] : []
+      if (root && typeof rt.resolveRoots === 'function') {
+        try { roots = await rt.resolveRoots(session.id) } catch (error) { roots = [root] }
+      }
       // 快照总开关：cfg 按调用时读取，设置页热更即时生效。关闭时只冻结新建，
       // maybeMaintain 照常跑——已停增的存储仍需被 gc/清理治理。
-      await queues.enqueueFor(root, async () => {
+      await queues.enqueueMany(roots, async () => {
         if (cfg.snapshotEnabled) await snaps.captureSnapshot(session.id, messageId, time)
       })
-      await queues.enqueueFor(root, () => maint.maybeMaintain(session.id))
+      await queues.enqueueMany(roots, () => maint.maybeMaintain(session.id))
       // PF-6：不清 items 只标 stale——列表先按旧数据应答、后台补新（见 listCache 注释）
       listCache.stale = true
     })().catch((error) => rt.recordError('recall snapshot error: ' + String(error))) // 事件触发不阻塞宿主，失败只进错误缓冲

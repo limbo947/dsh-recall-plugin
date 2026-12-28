@@ -24,6 +24,7 @@ export type SessionEventType =
   | 'compaction/prune'
   | 'compaction/start'
   | 'compaction/summary'
+  | 'environment/change'
   | 'feedback/message-delete'
   | 'feedback/message-put'
   | 'feedback/record'
@@ -124,8 +125,31 @@ export interface SessionStore {
   create?(id?: string, options?: unknown): Session
 }
 
-// ---- workingDirectory（0.2.3+：会话目录可被 Host 移动）----
-// 官方语义（dsh-working-directory）：header.cwd 是**不可变的原项目标记**，Host
+// ---- workspaceRegistry（0.4.0+：工作区多目录环境）----
+// 插件只经 ctx.get 可选读取（旧版 dsh 无此服务，缺席时全部按单根处理）：
+// 会话日志的 environment/change 事件记下它跟随的环境 id，环境记录持有该
+// 环境的目录资源列表；resolveBySession 给出会话所属工作区的默认环境。
+// 全部字段可选——读取侧一律守卫形状，避免未来局部改名让插件硬失败。
+export interface EnvironmentResourceLike {
+  kind?: string
+  path?: string
+}
+export interface EnvironmentLike {
+  id?: string
+  resources?: readonly EnvironmentResourceLike[]
+}
+export interface EnvironmentsLike {
+  get?(id: string): EnvironmentLike | undefined
+}
+export interface WorkspaceLike {
+  defaultEnvironmentId?: string
+}
+export interface WorkspaceRegistryLike {
+  environments?: EnvironmentsLike
+  resolveBySession?(sessionId: string): WorkspaceLike | undefined
+}
+
+// ---- workingDirectory（0.2.3+：会话目录可被 Host 移动）----// 官方语义（dsh-working-directory）：header.cwd 是**不可变的原项目标记**，Host
 // 移动目录（enter_worktree / exit_worktree）只经 ctx.workingDirectory.set 提交
 // `workspace-root/change` 事件，再由服务维护的 projection 记住现值。get 是纯
 // 内存读（官方文档：without filesystem I/O），对没有移动记录的会话返回

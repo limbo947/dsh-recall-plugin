@@ -8,7 +8,7 @@
  */
 
 import { ENV_HINTS } from './diagnostics.js'
-import { parseTreeId } from './snapshots.js'
+import { parseTreeId, combineTreeIds, rootsOfSnapshot } from './snapshots.js'
 import { buildArtifactRootSegment, buildRootNotice } from './exclude-patterns.js'
 import type { Runtime, SharedState, ErrorRecord, StoreInfo } from '../types/state.js'
 import type { ResolvedConfig } from '../types/config.js'
@@ -53,7 +53,7 @@ export interface RoutesCoreDeps {
   // 与启动预热共享，in-flight 去重——每个恢复的会话各跑一遍会叠出数十条
   // pwsh 并发。返回解析出的 store 供 init 计算降级 notice。
   ensureRootReady(root: string, sessionId: string | null): Promise<StoreInfo | null>
-  agentBusy(sessionId: string | null, root: string | null): boolean
+  agentBusy(sessionId: string | null, root: string | null, roots?: readonly string[]): boolean
   rescueRollback: typeof import('./snapshots.js').rescueRollback
   E: typeof import('./errors.js')
   // issue #19：撤回终态事件广播（index.ts 注入 (event, payload) => ctx.emit(event, payload)）。
@@ -64,7 +64,15 @@ export interface RoutesCoreDeps {
 export function createRoutesCore(deps: RoutesCoreDeps) {
   // ctx 不解构（A4）：本域所有服务访问都已由 rt/snaps 封装，直接摸 ctx 会
   // 绕过工厂分层——留空位只会诱导未来代码破坏依赖注入约定
-  const { rt, snaps, state, cfg, supported, enqueueFor, agentBusy, rescueRollback, intentJournal, ensureRootReady, emitEvent, E } = deps
+  const { rt, snaps, state, cfg, supported, enqueueFor, enqueueMany, agentBusy, rescueRollback, intentJournal, ensureRootReady, emitEvent, E } = deps
+
+  // I54：多目录快照的 git 写面横跨主目录与其余目录各自的 store 队列；
+  // 多根时同时锁住全部目录（单根维持 enqueueFor 原有调用形态）
+  function enqueueSnapshot<T>(snap: { root?: unknown; roots?: unknown } | null | undefined, task: () => Promise<T>): Promise<T> {
+    const roots = rootsOfSnapshot(snap)
+    if (roots.length > 1) return enqueueMany(roots, task)
+    return enqueueFor(snap && typeof snap.root === 'string' ? snap.root : null, task)
+  }
 
   return {
     'init': async (args: InitArgs): Promise<InitResponse> => {
@@ -130,9 +138,9 @@ export function createRoutesCore(deps: RoutesCoreDeps) {
       // agent 改动，预览清单与实际回退内容脱节）。同会话优先命中（最常见
       // 场景），快照存在时叠加跨会话同工作区检查。
       const snap = state.snapshots.get(id)
-      if (agentBusy(sessionId, snap ? snap.root : null)) return { ok: false, code: E.RECALL_AGENT_BUSY, message: 'Agent 正在运行中，请先停止后再撤回' }
-      // 只锁该快照所属工作区：别的项目的预览/快照不该排在同一个队列后面
-      const result = await enqueueFor(snap ? snap.root : null, () => snaps.diffFor(id))
+      if (agentBusy(sessionId, snap ? snap.root : null, snap ? snap.roots : undefined)) return { ok: false, code: E.RECALL_AGENT_BUSY, message: 'Agent 正在运行中，请先停止后再撤回' }
+      // 只锁该快照覆盖的目录：别的项目的预览/快照不该排在同一个队列后面
+      const result = await enqueueSnapshot(snap, () => snaps.diffFor(id))
       if (result === null) return { ok: false, code: E.RECALL_NO_SNAPSHOT, message: '该消息没有可用的项目快照' }
       const snap2 = state.snapshots.get(id)
       const cutSeq = await snaps.resolveCutSeq(sessionId, id)
@@ -163,7 +171,7 @@ export function createRoutesCore(deps: RoutesCoreDeps) {
       if (scope === 'session-only') {
         const snap = entry
         if (!snap) return { ok: false, code: E.RECALL_NO_SNAPSHOT, message: '该消息没有可用的项目快照' }
-        if (agentBusy(sessionId, snap.root)) return { ok: false, code: E.RECALL_AGENT_BUSY, message: 'Agent 正在运行中，请先停止后再撤回' }
+        if (agentBusy(sessionId, snap.root, snap.roots)) return { ok: false, code: E.RECALL_AGENT_BUSY, message: 'Agent 正在运行中，请先停止后再撤回' }
         const cutSeq = await snaps.resolveCutSeq(sessionId, id)
         // fork 仍会把切点窗口内的入队事件 seed 进子会话（与模式无关），清理链
         // 照常走（both 分支下方的注释有完整说明）
@@ -174,19 +182,33 @@ export function createRoutesCore(deps: RoutesCoreDeps) {
       // 队列 key 取快照所属工作区（入队前先查一次，仅用于选锁；真正的判定
       // 仍在队列内——入队期间快照可能被删除，那时照样返回 NO_SNAPSHOT）
       const initialSnap = state.snapshots.get(id)
-      const result = await enqueueFor(initialSnap ? initialSnap.root : null, async (): Promise<{ ok: true; count: number } | ErrBody> => {
+      const result = await enqueueSnapshot(initialSnap, async (): Promise<{ ok: true; count: number } | ErrBody> => {
         const snap = state.snapshots.get(id)
         if (!snap) return { ok: false, code: E.RECALL_NO_SNAPSHOT, message: '该消息没有可用的项目快照' }
         const store = state.stores.get(snap.root)
         if (!store) return { ok: false, code: E.RECALL_NO_STORE, message: '快照存储不可用' }
+        // I54：多目录快照逐个目录解析 store（其余目录惰性解析），全部通过
+        // A3 格式守卫后才允许任何写操作
+        const targets: Array<{ root: string; store: StoreInfo }> = [{ root: snap.root, store }]
+        for (const extraRoot of rootsOfSnapshot(snap)) {
+          if (extraRoot === snap.root) continue
+          let extraStore: StoreInfo | null = state.stores.get(extraRoot) || null
+          if (!extraStore) {
+            try { extraStore = await rt.resolveStore(extraRoot) } catch (error) { extraStore = null }
+          }
+          if (!extraStore) return { ok: false, code: E.RECALL_NO_STORE, message: '快照存储不可用' }
+          targets.push({ root: extraRoot, store: extraStore })
+        }
         // A3：格式守卫（fail-closed）——安全快照打 tag 与工作区 reset 都是写
         // 操作，高版本/损坏 store 拒执行；预览/列表等读路径不受影响
-        if (!(await snaps.guardStoreFormat(store))) {
-          return { ok: false, code: E.RECALL_FORMAT_BLOCKED, message: '磁盘格式不受支持，已停止写入；详见「最近错误」' }
+        for (const target of targets) {
+          if (!(await snaps.guardStoreFormat(target.store))) {
+            return { ok: false, code: E.RECALL_FORMAT_BLOCKED, message: '磁盘格式不受支持，已停止写入；详见「最近错误」' }
+          }
         }
         // P0-1：队列内第一步——执行前再查一次 agent 状态。检查放在互斥
         // 队列内，检查后紧接执行，中间不可能插进别的操作，窗口为零。
-        if (agentBusy(sessionId, snap.root)) return { ok: false, code: E.RECALL_AGENT_BUSY, message: 'Agent 正在运行中，请先停止后再撤回' }
+        if (agentBusy(sessionId, snap.root, snap.roots)) return { ok: false, code: E.RECALL_AGENT_BUSY, message: 'Agent 正在运行中，请先停止后再撤回' }
         // P0-3 / PF-1：preview→execute 失效校验，两代并存——
         // - 新版 Client 透传 previewTreeId（preview 时 add -A 后的 index 树
         //   指纹）：与下方安全快照输出的指纹比对，内容级一致判定，且免掉
@@ -213,22 +235,29 @@ export function createRoutesCore(deps: RoutesCoreDeps) {
         // 让它不进索引，反而是额外的救援点）。安全快照失败时无指纹可比对，
         // 跳过指纹校验继续回退（不阻断主流程的既有语义）。
         const safetyId = 'pre-rollback-' + Date.now()
-        let safetyOk = false
-        let safetyTreeId = null
-        try {
-          const out = await rt.runShell(rt.scripts.snapshotScript(snap.root, store, state.gitExe || '', safetyId, cfg.baseExcludes), { timeoutMs: 600000, stdoutMaxBytes: 65536 })
-          safetyOk = true
-          safetyTreeId = parseTreeId(out)
-        } catch (error) {
-          // 安全快照失败不阻断回退本身：用户已确认覆盖，记录后照原计划执行
-          rt.recordError('recall safety snapshot failed: ' + String(error))
+        let safetyOk = targets.length > 0
+        const safetyTargets: Array<{ root: string; store: StoreInfo }> = []
+        const safetyTreeIds: Array<string | null> = []
+        for (const target of targets) {
+          try {
+            const out = await rt.runShell(rt.scripts.snapshotScript(target.root, target.store, state.gitExe || '', safetyId, cfg.baseExcludes), { timeoutMs: 600000, stdoutMaxBytes: 65536 })
+            safetyTargets.push(target)
+            safetyTreeIds.push(parseTreeId(out))
+          } catch (error) {
+            // 安全快照失败不阻断回退本身：用户已确认覆盖，记录后照原计划执行
+            safetyOk = false
+            rt.recordError('recall safety snapshot failed' + (targets.length > 1 ? ' for ' + target.root : '') + ': ' + String(error))
+          }
         }
+        const safetyTreeId = safetyOk ? combineTreeIds(safetyTreeIds) : null
         if (previewTreeId && safetyTreeId && safetyTreeId !== previewTreeId) {
           return { ok: false, code: E.RECALL_STALE, message: '预览后项目文件发生了变化，请重新预览确认' }
         }
         // A2 针 1：安全快照后、动磁盘前落意图（回退中途断电时启动/init 的
         // recover 据此续做；写失败只告警不阻断主流程——U4 纪律）
-        await intentJournal.begin(store, snap.root, { messageId: id, safetyId, safetyOk })
+        const intentFields: { messageId: string; safetyId: string; safetyOk: boolean; roots?: string[] } = { messageId: id, safetyId, safetyOk }
+        if (targets.length > 1) intentFields.roots = targets.map((t) => t.root)
+        await intentJournal.begin(store, snap.root, intentFields)
         const rolled = await snaps.rollbackFor(id)
         if (rolled.ok) {
           // A2 针 2：回退成功清记录（残留会被下次启动误判为中断，见 recover）
@@ -245,7 +274,9 @@ export function createRoutesCore(deps: RoutesCoreDeps) {
         await intentJournal.advance(store, 'rescue')
         const rescueResult = await rescueRollback(
           { runShell: rt.runShell, scripts: rt.scripts, gitExe: state.gitExe || '', recordError: rt.recordError },
-          { root: snap.root, store, safetyId, safetyOk, rollbackError: rolled.error }
+          targets.length > 1
+            ? { root: snap.root, store, targets: safetyTargets, safetyId, safetyOk, rollbackError: rolled.error }
+            : { root: snap.root, store, safetyId, safetyOk, rollbackError: rolled.error }
         )
         await intentJournal.clear(store)
         // U4 留痕：提示附意图文件路径（中断点记录位置，用户可精确知道恢复

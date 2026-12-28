@@ -29,14 +29,15 @@ export interface IntentJournalDeps {
   // ---- 恢复期动作注入（复用既有机制，不在本模块复制实现）----
   // 幂等判定：工作区与 snap-<messageId> 一致（diff 无差异）即回退已完成
   workspaceMatchesTag(messageId: string): Promise<boolean>
-  // H1 救援的同款 reset（rescueScript + RESCUE_OK 哨兵），true = 已复位
-  resetToSafety(store: StoreInfo, safetyId: string, root: string): Promise<boolean>
-  // execute P0-1 同款护栏：工作区有 agent 在跑时不动文件
-  agentBusy(root: string): boolean
+  // H1 救援的同款 reset（rescueScript + RESCUE_OK 哨兵），true = 已复位；
+  // I54：多目录意图传入全部覆盖目录，逐目录复位都成功才返回 true
+  resetToSafety(store: StoreInfo, safetyId: string, root: string, roots?: readonly string[]): Promise<boolean>
+  // execute P0-1 同款护栏：工作区有 agent 在跑时不动文件（多目录传入全部目录）
+  agentBusy(root: string, roots?: readonly string[]): boolean
 }
 
 export interface IntentJournal {
-  begin(store: StoreInfo, root: string, fields: { messageId: string; safetyId: string; safetyOk: boolean }): Promise<void>
+  begin(store: StoreInfo, root: string, fields: { messageId: string; safetyId: string; safetyOk: boolean; roots?: readonly string[] }): Promise<void>
   advance(store: StoreInfo, phase: 'rollback' | 'rescue'): Promise<void>
   clear(store: StoreInfo): Promise<void>
   read(store: StoreInfo): Promise<RecallIntent | null>
@@ -81,19 +82,24 @@ export function createIntentJournal(deps: IntentJournalDeps): IntentJournal {
         // 形状不符按无处理：本地小文件，损坏不阻断启动（读取侧宽松纪律）
         return { ok: true, intent: null }
       }
-      return {
-        ok: true,
-        intent: {
-          v: INTENT_VERSION,
-          op: 'execute',
-          messageId: obj.messageId,
-          root: typeof obj.root === 'string' ? obj.root : '',
-          safetyId: obj.safetyId,
-          safetyOk: obj.safetyOk !== false,
-          phase: obj.phase,
-          time: typeof obj.time === 'number' ? obj.time : 0,
-        },
+      const intent: RecallIntent = {
+        v: INTENT_VERSION,
+        op: 'execute',
+        messageId: obj.messageId,
+        root: typeof obj.root === 'string' ? obj.root : '',
+        safetyId: obj.safetyId,
+        safetyOk: obj.safetyOk !== false,
+        phase: obj.phase,
+        time: typeof obj.time === 'number' ? obj.time : 0,
       }
+      if (Array.isArray(obj.roots) && obj.roots.length > 1) {
+        const roots: string[] = []
+        for (const r of obj.roots) {
+          if (typeof r === 'string' && r && roots.indexOf(r) < 0) roots.push(r)
+        }
+        if (roots.length > 1) intent.roots = roots
+      }
+      return { ok: true, intent }
     } catch (error) {
       // JSON 解析失败（原子写承诺下只可能是人为编辑/磁盘故障）按无处理
       return { ok: true, intent: null }
@@ -113,7 +119,7 @@ export function createIntentJournal(deps: IntentJournalDeps): IntentJournal {
     return readRaw(store).then((r) => r.intent)
   }
 
-  async function begin(store: StoreInfo, root: string, fields: { messageId: string; safetyId: string; safetyOk: boolean }): Promise<void> {
+  async function begin(store: StoreInfo, root: string, fields: { messageId: string; safetyId: string; safetyOk: boolean; roots?: readonly string[] }): Promise<void> {
     const intent: RecallIntent = {
       v: INTENT_VERSION,
       op: 'execute',
@@ -124,6 +130,7 @@ export function createIntentJournal(deps: IntentJournalDeps): IntentJournal {
       phase: 'rollback',
       time: Date.now(),
     }
+    if (Array.isArray(fields.roots) && fields.roots.length > 1) intent.roots = Array.from(new Set(fields.roots))
     await write(store, JSON.stringify(intent))
   }
 
@@ -161,11 +168,14 @@ export function createIntentJournal(deps: IntentJournalDeps): IntentJournal {
       return true
     }
     // P0-1 同款护栏：agent 在跑时不动工作区；不进程内重试（延后到下次 init）
-    if (deps.agentBusy(intent.root)) {
+    const intentRoots = intent.roots && intent.roots.length > 1 ? intent.roots : undefined
+    if (intentRoots ? deps.agentBusy(intent.root, intentRoots) : deps.agentBusy(intent.root)) {
       deps.recordError('recall interrupted rollback deferred (agent busy): ' + describeIntent(intent))
       return false
     }
-    const reset = await deps.resetToSafety(store, intent.safetyId, intent.root)
+    const reset = intentRoots
+      ? await deps.resetToSafety(store, intent.safetyId, intent.root, intentRoots)
+      : await deps.resetToSafety(store, intent.safetyId, intent.root)
     if (!reset) {
       // 复位失败（tag 被手工删除 / git 环境故障）：保留记录 + fail-loud，
       // 下次启动重试；同进程不循环写工作区

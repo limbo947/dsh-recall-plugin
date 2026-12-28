@@ -8,6 +8,7 @@
  */
 
 import * as E from './errors.js'
+import crypto from 'node:crypto'
 import { buildFeedbackError } from './diagnostics.js'
 import { buildArtifactRootSegment } from './exclude-patterns.js'
 import { readLiveEventsOf } from './session-info.js'
@@ -294,6 +295,8 @@ export interface RescueOpts {
   safetyId: string
   safetyOk: boolean
   rollbackError?: string
+  // I54：多目录回退时逐个目录列出（含主目录）；单根调用可省略，与旧行为逐字一致
+  targets?: Array<{ root: string; store: StoreInfo }>
 }
 export async function rescueRollback(deps: RescueDeps, opts: RescueOpts): Promise<{ ok: false; code: ErrorCode; message: string }> {
   const { root, store, safetyId, safetyOk, rollbackError } = opts
@@ -305,23 +308,32 @@ export async function rescueRollback(deps: RescueDeps, opts: RescueOpts): Promis
   const tag = 'snap-' + safetyId
   // 手动恢复命令供用户复制执行：路径加引号让含空格的工作区路径可直接跑，
   // 目标与 rescueScript 同用完整 tag 名（两条路必须指向同一个快照）。
-  const manual = 'git --git-dir="' + store.git + '" --work-tree="' + root + '" reset --hard ' + tag
-  try {
-    const out = await deps.runShell(deps.scripts.rescueScript(root, store, deps.gitExe, tag), { timeoutMs: 600000, stdoutMaxBytes: 65536 })
-    // RESCUE_OK 哨兵校验（与 rollbackFor 的 ROLLBACK_OK 对称）：pwsh 对
-    // native 非零退出不抛，脚本模板里虽有 $LASTEXITCODE 显式 throw 兜底，
-    // 但「脚本跑完、git 静默未生效」的假成功只能靠哨兵识别——哨兵缺失按
-    // 救援失败处理，走手动命令分支，不静默。
-    if (String(out || '').indexOf('RESCUE_OK') < 0) throw new Error('rescue 脚本未输出 RESCUE_OK 哨兵')
+  const manualFor = (t: { root: string; store: StoreInfo }): string => 'git --git-dir="' + t.store.git + '" --work-tree="' + t.root + '" reset --hard ' + tag
+  const targets = Array.isArray(opts.targets) && opts.targets.length ? opts.targets : [{ root, store }]
+  const failed: Array<{ target: { root: string; store: StoreInfo }; error: string }> = []
+  for (const target of targets) {
+    try {
+      const out = await deps.runShell(deps.scripts.rescueScript(target.root, target.store, deps.gitExe, tag), { timeoutMs: 600000, stdoutMaxBytes: 65536 })
+      // RESCUE_OK 哨兵校验（与 rollbackFor 的 ROLLBACK_OK 对称）：pwsh 对
+      // native 非零退出不抛，脚本模板里虽有 $LASTEXITCODE 显式 throw 兜底，
+      // 但「脚本跑完、git 静默未生效」的假成功只能靠哨兵识别——哨兵缺失按
+      // 救援失败处理，走手动命令分支，不静默。
+      if (String(out || '').indexOf('RESCUE_OK') < 0) throw new Error('rescue 脚本未输出 RESCUE_OK 哨兵')
+    } catch (rescueError) {
+      // rescueError 是 catch 的 unknown，message 字段按 Error 形状断言读取
+      const re = rescueError as { message?: string } | null | undefined
+      failed.push({ target, error: String(re && re.message ? re.message : rescueError) })
+    }
+  }
+  if (!failed.length) {
     deps.recordError('recall rollback failed, rescued to safety tag: ' + tag + ' — ' + reason)
     return { ok: false, code: E.RECALL_ROLLBACK_FAILED, message: '回退失败：' + reason + '；已自动恢复到回退前的安全快照，请重新预览后重试' }
-  } catch (rescueError) {
-    // rescueError 是 catch 的 unknown，message 字段按 Error 形状断言读取
-    const re = rescueError as { message?: string } | null | undefined
-    const rescueReason = String(re && re.message ? re.message : rescueError)
-    deps.recordError('recall rollback failed and rescue failed: ' + tag + ' — ' + reason + ' | rescue: ' + rescueReason)
-    return { ok: false, code: E.RECALL_ROLLBACK_FAILED, message: '回退失败：' + reason + '；自动恢复也失败，请手动执行：' + manual }
   }
+  // 多目录下只把未能救援的目录列入手动命令（已救援目录不需要用户再动）
+  const manual = failed.map((f) => manualFor(f.target)).join(' ; ')
+  const rescueReason = failed.map((f) => f.error).join(' | ')
+  deps.recordError('recall rollback failed and rescue failed: ' + tag + ' — ' + reason + ' | rescue: ' + rescueReason)
+  return { ok: false, code: E.RECALL_ROLLBACK_FAILED, message: '回退失败：' + reason + '；自动恢复也失败，请手动执行：' + manual }
 }
 
 // F-G1：safety 快照 id 识别（模块级纯逻辑，rebuildOrphans 与 manage list
@@ -330,6 +342,37 @@ export async function rescueRollback(deps: RescueDeps, opts: RescueOpts): Promis
 // 消息 ID 为系统生成 GUID，前缀碰撞概率为零（plan-competitor-fixes F-G1 风险节）。
 export function isSafetySnapshotId(id: unknown): boolean {
   return typeof id === 'string' && id.indexOf('pre-rollback-') === 0
+}
+
+// I54：快照覆盖目录集合（主目录在首、去重）。缺 roots 的旧条目等价单根。
+export function rootsOfSnapshot(snap: { root?: unknown; roots?: unknown } | null | undefined): string[] {
+  if (!snap || typeof snap.root !== 'string' || !snap.root) return []
+  const out = [snap.root]
+  if (Array.isArray(snap.roots)) {
+    for (const r of snap.roots) {
+      if (typeof r === 'string' && r && out.indexOf(r) < 0) out.push(r)
+    }
+  }
+  return out
+}
+
+// I54：多目录内容指纹（preview treeId ↔ execute 安全快照指纹比对用）。
+// 单根原样返回树哈希（既有协议不动）；多根按目录顺序拼接后 SHA-256——
+// 任一根缺指纹（null/空）整体返回 null，调用侧按既有语义跳过指纹校验。
+export function combineTreeIds(ids: ReadonlyArray<string | null | undefined>): string | null {
+  if (!ids.length) return null
+  const list: string[] = []
+  for (const id of ids) {
+    if (typeof id !== 'string' || !id) return null
+    list.push(id)
+  }
+  if (list.length === 1) return list[0] ?? null
+  const hash = crypto.createHash('sha256')
+  for (const id of list) {
+    hash.update(id, 'utf8')
+    hash.update('\n')
+  }
+  return hash.digest('hex')
 }
 
 // listTagsWithTimeScript 输出解析（模块级纯逻辑，便于单测）：每行
@@ -553,12 +596,15 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
     // 「这条消息为什么没有/缺了快照」。与 root 字段当年的兼容策略一致：
     // 老版本插件读新索引忽略未知字段。
     const entries: IndexEntry[] = Array.from(state.snapshots.entries())
-      .filter(([, s]) => s.root === root)
+      .filter(([, s]) => s && (s.root === root || (Array.isArray(s.roots) && s.roots.indexOf(root) >= 0)))
       .map(([id, s]) => {
         const rec: IndexEntry = { id, time: s.time, root: s.root, sessionId: s.sessionId }
         // issue #31：只在「仅消息」时落字段——旧索引与有文件树的条目都不写，
         // 缺省即 true，读侧零迁移
         if (s.files === false) rec.files = false
+        // I54：多目录条目在每个覆盖目录的 store 索引里都留一份（含 root）
+        // 让孤儿重建与跨 store 载入能认领同一主键；单根不写该字段
+        if (Array.isArray(s.roots) && s.roots.length > 1) rec.roots = s.roots
         const fb = state.snapFeedback.get(id)
         if (fb && (fb.failed || (Array.isArray(fb.skipped) && fb.skipped.length))) rec.feedback = fb
         return rec
@@ -630,14 +676,38 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
       // 整体不判死；root/time 的宽松兼容保留（root 以参数为准、time 缺省回退
       // now）——那是旧索引双向兼容策略，不属「损坏」。
       if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id) { invalid++; continue }
+      // I54：多目录条目（有合法 roots 数组且 >1 项）的 root 以条目自身为准，
+      // 否则仍按旧兼容策略以 loadIndex 的 root 参数为准（历史根字段可能损坏）
+      let infoRoot = root
+      let infoRoots: string[] | undefined
+      if (Array.isArray(entry.roots) && entry.roots.length > 1) {
+        const list: string[] = []
+        for (const r of entry.roots) {
+          if (typeof r === 'string' && r && list.indexOf(r) < 0) list.push(r)
+        }
+        if (list.length > 1) {
+          const primary = typeof entry.root === 'string' && entry.root ? entry.root : (list[0] ?? root)
+          if (list.indexOf(primary) < 0) list.unshift(primary)
+          infoRoot = primary
+          infoRoots = list
+        }
+      }
+      if (typeof root === 'string' && root && infoRoots && infoRoots.indexOf(root) < 0) {
+        // 单 store 载入时发现的 roots 不应缺当前 store 对应目录；保持列表完整
+        infoRoots = infoRoots.concat([root])
+      }
       const info: SnapshotInfo = {
-        root,
+        root: infoRoot,
         time: typeof entry.time === 'number' ? entry.time : Date.now(),
         sessionId: entry.sessionId || sessionId || ''
       }
+      if (infoRoots) info.roots = infoRoots
       // issue #31：旧索引没有该字段 → 视为有文件树（缺省 true）
       if (entry.files === false) info.files = false
-      state.snapshots.set(entry.id, info)
+      // 主 store 与其余目录 store 各存一份同 id 条目：已载入的多目录条目不被
+      // 另一 store 的单根旧条目降级覆盖（roots 信息更多者优先）
+      const existing = state.snapshots.get(entry.id)
+      if (!(existing && Array.isArray(existing.roots) && !info.roots)) state.snapshots.set(entry.id, info)
       // feedback 回填（P1-2）：重启后仍能解释「这条消息为什么没有/缺了
       // 快照」。复用 setFeedback 落内存（保持 FIFO 上限），只回填「需要
       // 解释」的记录；旧版索引无 feedback 字段时天然跳过。kind（M1 环境错误
@@ -905,9 +975,28 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
         return
       }
       snapFailures.delete(root)
-      state.snapshots.set(String(messageId), { root, time: time || Date.now(), sessionId })
+      // I54：主目录快照成功后，按会话/工作区环境的其余可用目录逐个补拍
+      //（每个目录复用独立影子仓库与既有脚本，不改变单根任何命令形态）；
+      // 其余目录失败/停用只记最近错误并列入跳过路径，不推翻主目录快照
+      let allRoots: string[] = [root]
+      if (typeof rt.resolveRoots === 'function') {
+        try { allRoots = await rt.resolveRoots(sessionId) } catch { allRoots = [root] }
+      }
+      const capturedExtras: string[] = []
+      const extraSkipped: string[] = []
+      for (const extraRoot of allRoots) {
+        if (!extraRoot || extraRoot === root) continue
+        const outcome = await captureExtraRoot(extraRoot, sessionId, messageId, budget)
+        if (outcome.ok) capturedExtras.push(extraRoot)
+        for (const p of outcome.skipped) extraSkipped.push(p)
+      }
+      const snapInfo: SnapshotInfo = { root, time: time || Date.now(), sessionId }
+      if (capturedExtras.length) snapInfo.roots = [root, ...capturedExtras]
+      state.snapshots.set(String(messageId), snapInfo)
       await saveIndex(root, sessionId)
-      setFeedback(messageId, { skipped: parseSkipped(out) })
+      for (const extraRoot of capturedExtras) await saveIndex(extraRoot, sessionId)
+      const skipped = parseSkipped(out).concat(extraSkipped)
+      setFeedback(messageId, { skipped })
     } catch (error) {
       // 已告警并回传失败反馈（客户端轮询到即弹提示）；handleSnapshotFailure 走 prune+熔断善后
       rt.recordError('recall snapshot failed: ' + String(error))
@@ -915,6 +1004,58 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
       // 可行动文案，未识别时 buildFeedbackError 内部回落原文截断（保现状）
       setFeedback(messageId, { failed: true, ...buildFeedbackError(String(error)) })
       await handleSnapshotFailure(root, store, Date.now() - captureStartedAt)
+    }
+  }
+
+  // I54：其余目录的单拍（每个目录独立影子仓库/store/索引）。失败、停用
+  // 或非 git 可索引问题都折成 skipped 里的该目录路径并进最近错误；调用方
+  // 不因其余目录失败而否定主目录快照。
+  async function captureExtraRoot(extraRoot: string, sessionId: string, messageId: string, budget: number): Promise<{ ok: boolean; skipped: string[] }> {
+    if (buildArtifactRootSegment(extraRoot, BASE(), rt.isWin)) return { ok: false, skipped: [] }
+    const fused = snapFailures.get(extraRoot)
+    if (fused && Date.now() < fused.skipUntil) return { ok: false, skipped: [extraRoot] }
+    const limited = snapLimits.get(extraRoot)
+    if (limited
+      && limited.maxWorkspaceBytes === config.maxWorkspaceBytes
+      && limited.scanBudgetMs === config.scanBudgetMs
+      && Date.now() - limited.at < SNAP_LIMIT_RETRY_MS) return { ok: false, skipped: [extraRoot] }
+    let extraStore: StoreInfo | null = null
+    const startedAt = Date.now()
+    try {
+      extraStore = await rt.resolveStore(extraRoot)
+      extraStore = (await rt.tryUpgradeToHome(extraRoot)) || extraStore
+      if (!(await guardStoreFormat(extraStore))) return { ok: false, skipped: [extraRoot] }
+      const eg = await rt.ensureGit(extraRoot, extraStore)
+      if (!eg.ok) {
+        rt.recordError('recall snapshot failed for ' + extraRoot + ': ' + (eg.error || '未知原因'))
+        return { ok: false, skipped: [extraRoot] }
+      }
+      if (eg.store) extraStore = eg.store
+      await loadIndex(extraRoot, sessionId)
+      const eout = await rt.runShell(S.snapshotScript(extraRoot, extraStore, state.gitExe || '', messageId, BASE()), { timeoutMs: budget, stdoutMaxBytes: 65536 })
+      const elimit = parseSnapshotLimit(eout)
+      if (elimit) {
+        markSnapshotLimited(extraRoot, elimit)
+        const notice = buildSnapshotLimitNotice(elimit)
+        noteSnapshotBlocked(extraRoot, 'recall snapshot disabled for ' + extraRoot + ': ' + notice)
+        return { ok: false, skipped: [extraRoot] }
+      }
+      const escan = parseScanFail(eout)
+      if (escan) {
+        const pseudo: SnapshotLimit = { kind: 'scan', value: escan.rc, limit: 0 }
+        markSnapshotLimited(extraRoot, pseudo)
+        const notice = buildSnapshotLimitNotice(pseudo)
+        noteSnapshotBlocked(extraRoot, 'recall snapshot scan failed for ' + extraRoot + ': rc=' + escan.rc + ' ' + escan.message)
+        return { ok: false, skipped: [extraRoot] }
+      }
+      snapFailures.delete(extraRoot)
+      const sep = rt.isWin ? '\\' : '/'
+      const paths = parseSkipped(eout).map((p) => (p === extraRoot || p.indexOf(extraRoot + sep) === 0 ? p : extraRoot + sep + p))
+      return { ok: true, skipped: paths }
+    } catch (error) {
+      rt.recordError('recall snapshot failed for ' + extraRoot + ': ' + String(error))
+      await handleSnapshotFailure(extraRoot, extraStore, Date.now() - startedAt)
+      return { ok: false, skipped: [extraRoot] }
     }
   }
 
@@ -941,8 +1082,14 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
     const rec = state.snapFeedback.get(String(messageId || ''))
     if (rec) return rec
     if (!sessionId) return {}
-    const root = await rt.resolveRoot(sessionId)
-    if (root) {
+    // I54：多目录快照的任意覆盖目录熔断都应向该消息报告暂停态
+    const snap = state.snapshots.get(String(messageId || ''))
+    const roots = snap ? rootsOfSnapshot(snap) : []
+    if (!roots.length) {
+      const root = await rt.resolveRoot(sessionId)
+      if (root) roots.push(root)
+    }
+    for (const root of roots) {
       const f = snapFailures.get(root)
       if (f && Date.now() < f.skipUntil) {
         return { failed: true, error: '快照连续失败已暂停（熔断），约 ' + Math.ceil((f.skipUntil - Date.now()) / 60000) + ' 分钟后自动重试，详情见设置 · 插件配置 · 最近错误' }
@@ -986,46 +1133,107 @@ export function createSnapshots(ctx: HostContext, rt: Runtime, config: ResolvedC
   // 双双撑爆。清单对用户的价值集中在前若干条，其余以 truncated 计数
   // 汇总展示；total 保留完整计数让面板文案仍准确。
   const MAX_CHANGES = 500
+  const SEP = rt.isWin ? '\\' : '/'
+
+  function emptyDiff(): DiffResult {
+    return { changes: [], total: 0, truncated: false, treeId: null, counts: { modified: 0, restored: 0, added: 0 } }
+  }
+
+  // 其余目录 store 惰性解析：进程重启后主 store 的索引带出 roots，其余目录
+  // 的 store 未必已进入 state.stores；解析失败返回 null 由调用方定错误形态
+  async function lazyStoreFor(root: string): Promise<StoreInfo | null> {
+    const cached = state.stores.get(root)
+    if (cached) return cached
+    if (typeof rt.resolveStore !== 'function') return null
+    try { return await rt.resolveStore(root) } catch (error) { return null }
+  }
 
   async function diffFor(messageId: string): Promise<DiffResult | null> {
     const snap = state.snapshots.get(String(messageId))
     if (!snap) return null
     // issue #31：仅消息条目没有 tag，跑 diffScript 只会失败——直接空清单
-    if (snap.files === false) return { changes: [], total: 0, truncated: false, treeId: null, counts: { modified: 0, restored: 0, added: 0 } }
-    const store = state.stores.get(snap.root)
-    if (!store) return null
-    // 8MB 上限：按平均每条 60 字节估算可容纳十余万条，正常项目远够；
-    // 真超限时报错文案与「JSON 半截解析失败」的真实原因脱节，需显式检测
-    const text = S.stripBom(await rt.runShell(S.diffScript(snap.root, store, state.gitExe || '', 'snap-' + messageId, BASE(), MAX_CHANGES), { timeoutMs: 600000, stdoutMaxBytes: 8388608 }))
-    const trimmed = text.trim()
-    if (!trimmed) return { changes: [], total: 0, truncated: false, treeId: null, counts: { modified: 0, restored: 0, added: 0 } }
-    // PF-1：解析下沉到 parseDiffOutput（标记行剥离 + 截断 + 树指纹），纯函数单测钉住
-    return parseDiffOutput(trimmed, rt.isWin, MAX_CHANGES)
+    if (snap.files === false) return emptyDiff()
+    const snapRoots = rootsOfSnapshot(snap)
+    const parts: DiffResult[] = []
+    for (let i = 0; i < snapRoots.length; i++) {
+      const root = snapRoots[i] || ''
+      // 主根维持既有语义（cache 缺失即 null）；其余目录惰性解析 store
+      const store = i === 0 ? (state.stores.get(root) || null) : await lazyStoreFor(root)
+      if (!store) {
+        if (i === 0) return null
+        throw new Error('快照存储不可用：' + root)
+      }
+      // 8MB 上限：按平均每条 60 字节估算可容纳十余万条，正常项目远够；
+      // 真超限时报错文案与「JSON 半截解析失败」的真实原因脱节，需显式检测
+      const text = S.stripBom(await rt.runShell(S.diffScript(root, store, state.gitExe || '', 'snap-' + messageId, BASE(), MAX_CHANGES), { timeoutMs: 600000, stdoutMaxBytes: 8388608 }))
+      const trimmed = text.trim()
+      // PF-1：解析下沉到 parseDiffOutput（标记行剥离 + 截断 + 树指纹），纯函数单测钉住
+      parts.push(trimmed ? parseDiffOutput(trimmed, rt.isWin, MAX_CHANGES) : emptyDiff())
+    }
+    if (!parts.length) return null
+    if (parts.length === 1) return parts[0] || null
+    // I54 多目录合并：总数/计数求和、树指纹按根顺序合并；主根清单保持
+    // 相对路径（既有展示），其余目录清单改成绝对路径以区分所属目录
+    const changes: DiffChange[] = []
+    let total = 0
+    let truncated = false
+    let counts: DiffCounts | null = { modified: 0, restored: 0, added: 0 }
+    const treeIds: Array<string | null> = []
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i]
+      if (!part) continue
+      const root = snapRoots[i] || ''
+      total += part.total
+      if (part.truncated) truncated = true
+      if (part.counts) {
+        if (counts) {
+          counts.modified += part.counts.modified
+          counts.restored += part.counts.restored
+          counts.added += part.counts.added
+        }
+      } else {
+        counts = null
+      }
+      treeIds.push(part.treeId)
+      for (const c of part.changes) {
+        if (changes.length >= MAX_CHANGES) { truncated = true; break }
+        changes.push(i === 0 ? c : { kind: c.kind, rel: root ? root + SEP + c.rel : c.rel })
+      }
+    }
+    if (total > changes.length) truncated = true
+    return { changes, total, truncated, treeId: combineTreeIds(treeIds), counts }
   }
 
   async function rollbackFor(messageId: string): Promise<RollbackResult> {
     const snap = state.snapshots.get(String(messageId))
     if (!snap) return { ok: false, error: '该消息没有可用的项目快照' }
-    const store = state.stores.get(snap.root)
-    if (!store) return { ok: false, error: '快照存储不可用' }
-    try {
-      const text = S.stripBom(await rt.runShell(S.rollbackScript(snap.root, store, state.gitExe || '', 'snap-' + messageId, BASE()), { timeoutMs: 600000, stdoutMaxBytes: 65536 }))
-      const m = text.trim().match(/^ROLLBACK_OK\s+(\d+)\s+(\d+)/)
-      if (!m) {
-        // 无 ROLLBACK_OK 哨兵：脚本在输出哨兵前终止，工作区状态不可知——
-        // 一律按「可能半回退」处理，交给 execute 侧救援（H1）。
-        return { ok: false, partial: true, error: '回退脚本未正常完成（工作区可能处于半回退状态）：' + text.slice(0, 300) }
+    const snapRoots = rootsOfSnapshot(snap)
+    let totalCount = 0
+    for (let i = 0; i < snapRoots.length; i++) {
+      const root = snapRoots[i] || ''
+      const store = i === 0 ? (state.stores.get(root) || null) : await lazyStoreFor(root)
+      if (!store) return { ok: false, error: '快照存储不可用' }
+      const where = snapRoots.length > 1 ? '（' + root + '）' : ''
+      try {
+        const text = S.stripBom(await rt.runShell(S.rollbackScript(root, store, state.gitExe || '', 'snap-' + messageId, BASE()), { timeoutMs: 600000, stdoutMaxBytes: 65536 }))
+        const m = text.trim().match(/^ROLLBACK_OK\s+(\d+)\s+(\d+)/)
+        if (!m) {
+          // 无 ROLLBACK_OK 哨兵：脚本在输出哨兵前终止，工作区状态不可知——
+          // 一律按「可能半回退」处理，交给 execute 侧救援（H1）。
+          return { ok: false, partial: true, error: '回退脚本未正常完成（工作区可能处于半回退状态）' + where + '：' + text.slice(0, 300) }
+        }
+        // 捕获组缺席时 parseInt 得 NaN，由下方 Number.isNaN 兜零（与旧行为一致）
+        const deleted = parseInt(m[1] ?? '', 10)
+        const restored = parseInt(m[2] ?? '', 10)
+        totalCount += (Number.isNaN(deleted) ? 0 : deleted) + (Number.isNaN(restored) ? 0 : restored)
+      } catch (error) {
+        // runShell 抛错（脚本异常终止）：工作区同样可能半回退，交 execute 救援。
+        const re = error as { message?: string } | null | undefined
+        const msg = String(re && re.message ? re.message : error)
+        return { ok: false, partial: true, error: msg + where }
       }
-      // 捕获组缺席时 parseInt 得 NaN，由下方 Number.isNaN 兜零（与旧行为一致）
-      const deleted = parseInt(m[1] ?? '', 10)
-      const restored = parseInt(m[2] ?? '', 10)
-      return { ok: true, count: (Number.isNaN(deleted) ? 0 : deleted) + (Number.isNaN(restored) ? 0 : restored) }
-    } catch (error) {
-      // runShell 抛错（脚本异常终止）：工作区同样可能半回退，交 execute 救援。
-      const re = error as { message?: string } | null | undefined
-      const msg = String(re && re.message ? re.message : error)
-      return { ok: false, partial: true, error: msg }
     }
+    return { ok: true, count: totalCount }
   }
 
   // 解析“整段回退”的会话切点：优先读 live 会话的内存事件（零 IO、毫秒级），

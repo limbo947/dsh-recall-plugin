@@ -7,6 +7,16 @@
 >
 > 出处标注为 2026-09-01 核验（alpha.3）；每次 dsh 升级后按「复查动作」更新本节「核验日期」。
 >
+> **0.4.0-rc.1 核验（2026-12-28，同日处理残留项）——一处真实破坏（已修）+ 一处功能覆盖限制（已补全）；peer 扩段（已做）；探针 71 条**：
+> **版本链路**：`0.3.0-rc.4`(12-18) → `0.3.0-rc.5`（仅 pwsh 工具 description 可选/超时转后台状态显示） → `0.4.0-alpha.1` / `alpha.2` / `alpha.3` → `rc.1`(12-26)；release notes 70 条（新增 3 / 优化 13 / 修复 22 / 其他 32），官方随包升级指南 0.4.0 三组共 28 篇（alpha.1 12 / alpha.2 15 / alpha.3 1）。
+> **核验方式**：基线与新版实装树逐文件 SHA256（排除 `*.map`；31,294 → 31,764 文件；新增 804 / 删除 334 / 变更 4,097）+ 70 条 release notes 逐条筛查 + 28 篇升级指南核对 + 探针直读新版 `.d.ts`/实现 + 消费点逐行核对 + 门禁实跑 + 镜像 13 源重拉（9 同 4 异）。
+> **真实破坏（新增 I53，已修）**：Cordis 4.3 / 0.4.0-alpha.2 把 timer 服务键从 `timer` 改为 `std:timer` 并移除 `ctx.timer`；插件 client `inject: [..., 'timer']` 在新版找不到服务 → **整个 client fiber 永远 pending，撤回按钮 / 编辑卡 / 版本翻页器 / 设置卡片全部消失且无报错**（Host 快照与 `/api/recall/*` 端点照常）。修复：入口移除 timer 声明（不声明 `std:timer` 以兼容 0.4.0 前各线），复制提示复位改原生 `setTimeout`；`ClientContext`/测试桩去除 timer；新增 client 装配测试 1 例（client 144）与官方 timer 键探针 1 条。
+> **sessions.fork 切点实现重构（公开契约不变，探针适配）**：`ISessions.fork` 签名与 `{ sessionId, atSeq? }` 语义逐字未变，但 Host 实现改为 `ForkCut` union（`atSeq` 显式 → `exact`；省略 → `latest-completed-turn` + `throughStandaloneTail`），且 `forkSession` 只从**已存储事件**（`readEvents(0, persistedEventCount ?? cursor+1)`）选切点，`buildForkCreation` 校验 `at < events.length` / `at < persistedEventCount` / `events[at].seq === at`（`endSeq = at + 1` 变量复用于 `inheritedEventCount` 与 `parentSource.endSeq`）；子会话自动 `attachSession` 回来源工作区（失败 `session/workspace-attach-failed`，child 已发布）。插件 cutSeq 本就是已存储 `turn/end` 的 seq，且 fork 失败仍降级「仅文件回退」，零行为破坏；探针改钉 `ForkCut`/stored-only/`endSeq` 新形态并保留旧线分支。
+> **工作区多本地目录（新增 I54，已补全多目录覆盖）**：`workspace` 存储域 v3（`Workspace.path`/`status()` 移除、`environments` 多目录）+ `session-environment` 在 workspace-write 下为每会话额外授权其余目录可写 + `environment/change` 事件（文件树/Git 面板仍只显示工作目录）。插件按会话日志最新 `environment/change`（缺省回落 `workspaceRegistry.resolveBySession(...).defaultEnvironmentId`）解析环境目录，按官方 `usableDirectories` 同规过滤其余目录后逐目录独立影子仓库/索引（`SnapshotInfo`/`IndexEntry` 可选 `roots`、预览合并 diff、回退/救援/意图恢复/忙态检查/维护清理覆盖全部目录）；单目录与旧版 dsh 行为不变。详见下方 I54 与 `docs/upgrade-assessments/dsh-0.4.0-rc.1.md`。
+> **其余消费面零影响**：`workingDirectory.get` / header 不可变 / `archiveSession(id, { stopActivity: true })`（0.4.0 把 `workspace/session-stop` 载荷改为 `{ sessionIds }`，只影响监听方，插件不监听）/ `readAttachment` 单参 / `createDrafts` 三参 / 输入链五动词 / `SettingsForms` + volatile / 五槽与 DOM 标记 / `Session.snapshotEvents|readEvents` / `SessionStore` / `sessionQuery` / `AgentRegistry` / 连接 `fetch.register` 全在位。其余 0.4.0 大批变更（`ctx.on/once` 仅 EventOptions、关联服务键 `:`、`agent/request-error`→`agent/request-finish`、`agents.create`/`AgentFactory.start`、Agent/SubAgent 导出移除、`MessageSourceMap` 根入口声明迁移、工具注册表 Native/PTC、workflow/Ralph 移除、Forge 拆六服务、`SessionPersistence.capabilities/reserveDeletion`、上下文压缩检查点[source kind `compact-checkpoint` 不触发快照]、pi-ai 1.12、Node `^24.22.3 || >=26.13.1`）均不在插件消费面；Windows 并发创建 Session 列表读取修复对插件预热/列表是正向。
+> **peer 扩段（本轮必改项，已做）**：六条 `dsh-*` peer 追加 `|| >=0.4.0-rc.1 <0.5.0`（npm prerelease 门槛）；cordis `4.3.0` 命中既有 `^4.0.1` 段、schemastery `3.21.0` 命中既有 `^3.18.1` 段（profile `3.19.0` 同段）、react `^19.3.1` 已覆盖 → 其余无需扩段；`dshReleases` 补 `0.4.0-rc.1`；`package-lock.json` 根 peer 段同步。
+> **门禁**：`typecheck`、单测 **681**（52 文件，新增 multi-root 24 例）、client **144**、`test:probe` **71/71**（新增工作区环境/事件 2 条）、`verify:host`、`check:react19`、`check:dsh`、`check:upgrade` 全过；镜像 13 源 9 同 4 异（01 / 08 / 09 / 13）。真实宿主（npm 模式 web profile 临时部署工作区构建）无头浏览器跑通点击式撤回全链（预览 2 文件变更 → 确认回退 → 回退完成，文件恢复/删除正确），另有真实 git 脚本的多目录快照/diff/回退集成验证通过。核验记录归口 [upgrade-assessments/dsh-0.4.0-rc.1.md](./upgrade-assessments/dsh-0.4.0-rc.1.md)。
+>
 > **0.3.0-rc.4 核验（2026-12-18）——一处真实破坏（已修）+ 三处实现迁移（零行为破坏）；peer 扩段（已实装）；探针 68 条**：
 > **版本链路**：`0.2.3-alpha.3`(11-28) → `0.2.3-alpha.4` → `0.3.0-alpha.1` → `rc.1` → `rc.2` → `rc.3` → `rc.4`(12-17)，跨五版合并增量；release notes 合计 265 条（alpha.4 62 / alpha.1 44 / rc.1 汇总 147 / rc.2 5 / rc.3 6 / rc.4 1）。
 > **核验方式**：release notes 逐条筛查 + 官方随包升级指南（alpha.4 22 篇 / alpha.1 1 篇 / rc.2 4 篇）+ 探针直读新版 `.d.ts`/实现 + 消费点逐行核对 + 门禁实跑 + 镜像 13 源重拉（9 同 4 异）。
@@ -929,6 +939,10 @@
   `CreateSessionOptions.seed`（种子回放），无 fork 方法。本项目撤回走
   `fork({ sessionId, atSeq })` 对象形态（src/client/recall-node.ts），与契约逐字
   匹配，探针钉住。
+  **0.4.0-rc.1 复核**：公开签名未变；Host 实现重构为 `ForkCut` union（`atSeq` 显式 →
+  `exact` 只认已存储事件 seq、省略 → `latest-completed-turn` + `throughStandaloneTail`），
+  子会话自动 attach 回来源工作区；插件 `cutSeq` 取自目标消息前最近 `turn/end` 的真实
+  seq（正常会话均为已存储事件），零行为破坏；探针已适配新实现形态。
 
   **0.1.2-rc.1 语义澄清（2026-09-03）**：JSDoc 明示 cut 边界语义——boundary 是
   `atSeq` 处或之后第一次 `turn/end`（at-or-after），且当锚点在 open turn 内时
@@ -961,6 +975,9 @@
 - **复查动作**：读 `dsh-workspace/lib/index.js` 的 `archiveSession`（`stopActivity !== true` 时经
   waterfall 拒、`=== true` 时 `stopSessionActivity`）与 `dsh-jobs/lib/index.js` 的
   `installJobArchiveAdmission`；任一漂移即复核插件的归档调用（现传 `{ stopActivity: true }` 并留痕）。
+  **0.4.0-rc.1 复核**：`archiveSession(sessionId, { stopActivity })` 客户端签名与语义未变；Host 把
+  `workspace/session-stop` 的事件载荷由 `{ sessionId }` 改为 `{ sessionIds }`（删除集合/归档集合
+  一次派发），只影响监听该事件的提供方，插件不是监听方，无影响。
 - **实弹验证（2026-09-23，win32 本机 web profile，真模型 + 真后台作业，`D:\tmp\recall-h0` 隔离工作区）**：
   预修复版（npm 2.4.2）—— 会话跑起两个后台作业后撤回第二条消息：原会话**未归档**（`~/.dsh/storages/workspace.json`
   归档集合 32 条不变、仍留在会话列表并被打上「已完成」标记），且随后被**两次唤醒**（13:35「pwsh-1 已结束」、
@@ -1869,6 +1886,61 @@
   打开一次编辑卡确认 chip 有值；新增涉及官方 DOM 的样式时只写后代选择器。官方若把隔离改成默认开启，
   按其迁移指南处理（把状态标到插件自己的内容上，不从主文档查 composer）。
 
+
+### I53 client `timer` 服务键迁到 `std:timer`：声明旧键会让整个 client fiber 静默 pending
+
+- **依赖的官方行为（0.4.0-alpha.2 / Cordis 4.3 起）**：官方 timer 服务以 `std:timer` 注册，`ctx.timer`
+  移除；`ctx.on`/helper 动词仍混入 `ctx` 但消费插件必须声明 `std:timer`，仍声明 `'timer'` 的插件
+  **不再激活**（0.4.0 前各线则只存在 `'timer'`、无 `'std:timer'`）。
+- **出处**：`docs/upgrade-guide/v0.4.0-alpha.2/cordis-std-timer/guide.zh.md`；
+  `@deepseek-ai/cordis-plugin-timer/lib/index.js`（`super(ctx, "std:timer")`）。
+- **插件对策**：完全移除计时服务依赖——`src/client/entry.ts` 的 `inject` 去掉 `'timer'`（也不声明
+  `'std:timer'`，保持对 0.4.0 前各线 peer 兼容）；`src/client/recall-node.ts` 复制提示复位改原生
+  `setTimeout`；`ClientContext` 与测试桩同步删除 `timer`。探针钉官方 `super(ctx, "std:timer")` 且插件
+  入口 inject 清单不含新旧 timer 键；client 装配测试另断言入口 `inject` 恰为四服务。
+- **失效症状（旧版若未修）**：Host 快照与 `/api/recall/*` 正常，但浏览器端撤回按钮、编辑卡、版本翻页器、
+  设置卡片全部消失且无报错（cordis 对未满足的 inject 让 fiber 永远 pending）。
+- **复查动作**：`npm run test:probe` 的 timer 键断言 + `tests/client/app.test.ts` 入口 inject 断言；
+  未来官方再次改 timer 服务键时先红，届时仍优先保持不依赖它（复制提示只是 1.2s 状态复位）。
+
+### I54 工作区多本地目录：快照/回退覆盖全部可用目录（已补全）
+
+- **依赖的官方行为（0.4.0 起）**：`workspace` 存储域升级 v3，一个工作区拥有由多个本地目录组成的
+  环境（`defaultEnvironmentId` / `environments`）；`dsh-session-environment` 在 workspace-write 下把
+  会话主文件夹以外的可用目录也注册为可写根并在模型上下文列出；每轮第一步写入 `environment/change`
+  事件；文件树 / `@` 引用 / Git 面板仍只显示工作目录。
+- **出处**：`docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment`、`workspace-client-environments`、
+  `workspace-identity-by-id`；`docs/subsystems/workspace.zh.md`；`dsh-session-environment/README.zh.md`；
+  `docs/reference/01-quickstart.md`「编辑工作区的文件夹」。
+- **插件实现（多目录覆盖）**：
+  - `store.ts` 新增 `resolveRoots(sessionId)` / `rootsOfSession(session)`：从会话日志最新
+    `environment/change` 取环境 id（日志尚无记录时回落 `workspaceRegistry.resolveBySession(id)?.defaultEnvironmentId`），
+    再用 `environments.get(id).resources` 的目录集合按官方 `usableDirectories` 同规过滤（去重/绝对路径/现存
+    物理目录/不为主目录或其内/嵌套只留外层），额外排除包含主目录的祖先（影子仓库按目录独立，重叠树会互相回退）。
+  - 每个覆盖目录独立 store（按目录哈希）、独立影子仓库与同名 `snap-<messageId>` tag；`SnapshotInfo`/`IndexEntry`
+    新增可选 `roots`（仅多于一个目录时赋值/落盘，旧条目缺省等价单根）；主/其余 store 的索引都写该条目且
+    `loadIndex` 对多目录条目保留权威 root/roots（不被另一 store 的单根旧条目降级）。
+  - 预览合并各目录 diff（其余目录 `rel` 带绝对路径前缀）、总数/分类计数求和、`treeId` 用 `combineTreeIds`
+    合并（单根原样返回树哈希）；`execute` 的安全快照/格式守卫/STALE 校验/回退/救援/意图 journal 都逐目录执行
+    （`RecallIntent.roots` 使崩溃恢复也复位全部目录）；`rescueRollback` 失败时手动命令只列未恢复目录。
+  - 快照捕获：主目录沿用全部既有护栏；其余目录失败/超限/熔断只记 `recordError` 并把该目录加入
+    `snapFeedback.skipped`，不推翻主目录快照；`feedbackFor` 检查全部覆盖目录的熔断状态。
+  - `agentBusy`（`agent-busy.ts`）对运行中 agent 取 `rootsOfSession` 全部覆盖目录与目标目录集合求交，修复仅比
+    主目录的漏判；队列锁在预览/执行/快照/删除/gc 时覆盖全部相关目录队列。
+  - maintenance（`purgeSession`/`enforceLimits`/`enforceRetention`/`runGc`）与 manage（列表归属、单条/批量/
+    全部删除、占用统计、空仓回收）都按快照 `roots` 处理全部 store 的 tag 与索引；`locateSnapshotOnDisk`
+    与 `collectAllSnapshotRecords` 对多目录条目优先采用条目权威 root。
+  - 旧版 dsh 无 `workspaceRegistry` 或单目录工作区：解析结果恒为 `[主目录]`，索引/API/脚本命令形态逐字不变。
+- **验证**：`tests/unit/multi-root.test.js` 24 例（纯逻辑过滤、真实临时目录 + 假 registry、多根捕获/索引往返/
+  合并 diff/回退/救援、execute 多根安全快照与意图 roots、agentBusy、intent-journal 多目录恢复、maintenance
+  多 store 清理）；`tests/probe/api-surface.test.js` 新增官方 `workspaceRegistry.environments` /
+  `resolveBySession` / 环境资源与 `environment/change` 声明 2 条探针（71）；真实 git 脚本多目录快照→修改→
+  预览→回退集成验证通过；npm 模式 web profile 无头浏览器真实点击链验证通过（详见评估文档）。
+- **状态**：已实现并同步文档（`docs/upgrade-assessments/dsh-0.4.0-rc.1.md`、README 双语、AGENTS.md、CHANGELOG）。
+- **复查动作**：升级后若官方改变会话工作目录或环境授权的语义，检查 `workingDirectory.get(session)`、
+  `workspace-root/change` 与 `environment/change` / `environments.get` 探针；多目录残留边界（归档/删除会话、
+  降级存储、共享目录工作区）由 `multi-root` 单测钉住，若官方环境资源新增非 `dir` kind 或新增可写根服务，
+  需重新评估覆盖范围。
 
 ## 与 E1 verify-host 的对应关系
 

@@ -258,7 +258,8 @@ export interface ClientContext {
   sessions: ClientSessionsService
   workspaces: ClientWorkspacesService
   uiWorkspace: ClientUiWorkspaceService
-  timer: { timeout(fn: () => void, ms: number): unknown }
+  // 0.4.0-alpha.2 起官方 timer 服务键改为 std:timer；插件只用原生 setTimeout，
+  // 不声明也不读取任何 timer 服务（compat-audit I53），避免新版本 fiber pending。
   get<T = unknown>(name: string): T | undefined
 }
 

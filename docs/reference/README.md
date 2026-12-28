@@ -2,9 +2,9 @@
 
 > 用途：dsh 插件开发相关官方文档的本地副本，改代码前优先查这里，避免每次联网翻文档。
 >
-> 归档日期：2026-12-18，对应 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 仓库 `dsh-v0.3.0-rc.4` tag `docs/` 目录（raw.githubusercontent 按 tag 拉取；直连可用，无需代理）。
+> 归档日期：2026-12-28，对应 [deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) 仓库 `dsh-v0.4.0-rc.1` tag `docs/` 目录（raw.githubusercontent 按 tag 拉取；直连可用，无需代理）。
 >
-> 归档 dsh 版本：0.3.0-rc.4（`npm run check:dsh` 的漂移比对基准；重拉镜像后同步更新本字段，见下方「更新方式」）
+> 归档 dsh 版本：0.4.0-rc.1（`npm run check:dsh` 的漂移比对基准；重拉镜像后同步更新本字段，见下方「更新方式」）
 >
 > 在线站点：https://deepseek-harness.github.io/deepseek-harness/ ｜ 每份文件头部都带「来源」注释，可溯回官方原文。
 
@@ -158,3 +158,6 @@ iwr -UseBasicParsing 'https://raw.githubusercontent.com/deepseek-ai/deepseek-har
 
 > 2026-12-18 十五次重拉（`dsh-v0.2.3-alpha.3` → `dsh-v0.3.0-rc.4`，跨 alpha.4 / 0.3.0-alpha.1 / rc.1 / rc.2 / rc.3 五版）：13 源中 **9 份逐字节相同、4 份有差异**（01 / 09 / 11 / 13，归一化 CRLF 后比较；curl.exe 直连一次成功，13/13 齐，无需代理或重试）。
 > 四处均不落插件消费面：`01-quickstart.md` 新增「导入 DeepSeek 对话」「使用自动电脑操作」两条导航链接；`09-architecture.md` 改写组装层与 profile 说明、核心包表标注 `core/session-store` / `core/session-data`（对应 SessionStore/SessionData 拆包）、`ctx.agents` 创建/恢复/fork 与投影 `getProjections()` 命名；`11-cookbook-conversation-node.md` 删去一条设计笔记链接；`13-cookbook-extension.md` 删除一条旧 `sessions.create(id, { seed })` 遥测回放示例行。覆盖上述 4 份镜像，其余 9 份未动。评估记录见 [upgrade-assessments/dsh-0.3.0-rc.4.md](../upgrade-assessments/dsh-0.3.0-rc.4.md)。
+>
+> 2026-12-28 十六次重拉（`dsh-v0.3.0-rc.4` → `dsh-v0.4.0-rc.1`）：13 源中 **9 份逐字节相同、4 份有差异**（01 / 08 / 09 / 13，归一化 CRLF 后比较；curl.exe 直连成功，3 份首次连接重置后重试齐）。
+> 四处都不打破插件依赖的既有契约：`01-quickstart.md`（+648 字符）新增工作区多文件夹与「编辑工作区的文件夹」说明——workspace-write 可改其余文件夹、文件树/Git 面板只显示工作目录（对应本版工作区环境/多目录特性，插件文件快照仅覆盖会话工作目录的已知限制见评估记录）；`08-framework-events.md`（+1 字符）事件示例 `agent/request-error` 改 `agent/request-finish`；`09-architecture.md`（+190 字符）核心包表 agent-loop 描述、关闭顺序、事件图/waterfall 表补 `agent/request-finish`、fork 配方改写为 `parent.session.readonlyView().fork(childId, { at, meta, signal })` + `ctx.agents.createFromData`（Host 内部接口；客户端 `sessions.fork` 契约未变）；`13-cookbook-extension.md`（−176 字符）删除动态工作流行、压缩溢出恢复 `agent/request-error` 改 `agent/request-finish`。覆盖上述 4 份镜像，其余 9 份未动。评估记录见 [upgrade-assessments/dsh-0.4.0-rc.1.md](../upgrade-assessments/dsh-0.4.0-rc.1.md)。

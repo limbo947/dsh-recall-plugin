@@ -28,6 +28,9 @@ export interface SnapshotInfo {
   // issue #31：false = 该条只登记了对话回退，没有文件树。缺省视为 true
   //（旧索引条目与旧内存条目都走这条默认），故只在 false 时赋值
   files?: boolean
+  // I54（多目录工作区）：本条快照覆盖的全部目录，主目录在首位。只在覆盖
+  // 多于一个目录时赋值，缺省等价于 [root]——旧索引/旧内存条目零迁移。
+  roots?: string[]
 }
 
 // recordError 环形缓冲条目：kind 直存 classifyEnvError 返回值，未命中即 null
@@ -101,6 +104,12 @@ export interface Runtime {
   recordError(text: string): void
   writeTextViaShell(file: string, text: string): Promise<void>
   resolveRoot(sessionId: string | null): Promise<string | null>
+  // I54：会话/工作区环境覆盖的全部本地目录（主目录在首，其余目录按官方
+  // usableDirectories 同规过滤）；旧版 dsh 无环境概念时恒为 [主目录]
+  resolveRoots(sessionId: string | null): Promise<string[]>
+  // 同步版：忙态检查在预览/执行同步护栏里对运行中 agent 会话取全部目录
+  //（主目录 + 工作区环境其余目录）；无法解析时返回 [] 或仅主目录
+  rootsOfSession(session: unknown): string[]
   // 会话当前目录（0.2.3+ 经 workingDirectory 服务读；服务缺席或抛错返回 null，
   // 调用方回落 session.header.cwd）。入参放宽为 unknown：调用方可能只有
   // agents 注册表给的会话片段，运行时不改它、只原样递给官方服务

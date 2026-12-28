@@ -187,25 +187,47 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
 
   describe('sessions.fork 切点语义（G1/I35：0.1.7 起 boundary 校验 + buildForkSeed）', () => {
     // 插件的 cutSeq 是「该消息之前最近一次 turn/end 的真实 seq」，官方把它当**包含式**
-    // 切点：boundary = atSeq ?? latestCompletedPrefixBoundary(events)，并要求
-    // events[boundary].seq === boundary（否则 session/fork-unavailable）。三条锚点
-    // 分钉 boundary 解析、边界校验、seed 与前缀计数——官方改边界语义（如回到
-    // 「向后推进到下一个 turn/start」）即红：那正是残留排队消息复活的形态，
-    // scanStaleQueueItemIds 清理链要跟着重估。
-    // 0.1.1 旧实现的产物锚点未核验，旧版安装整体 skip（fork 签名探针仍覆盖旧包）。
+    // 切点：显式 atSeq 映射为 exact cut，并要求该 seq 是**已存储**事件（否则
+    // session/fork-unavailable / INVALID_BOUNDARY）——0.4.0-rc.1 起还明确只从
+    // stored events 解析（冷读取补出的 interrupted turn/end 不参与），语义比旧版
+    // 更严格，与插件传真实 turn/end seq 的用法一致。三条锚点分钉 boundary 解析、
+    // 边界校验、seed 与前缀计数——官方改边界语义（如回到「向后推进到下一个
+    // turn/start」）即红：那正是残留排队消息复活的形态，scanStaleQueueItemIds
+    // 清理链要跟着重估。0.1.1 旧实现的产物锚点未核验，旧版安装整体 skip。
     const p = 'dsh-api-session-controller'
     const f = '/lib/index.js'
     const guard = () => has(p, f)
 
-    probeIf(guard)('boundary = atSeq ?? latestCompletedPrefixBoundary（省略 atSeq 才取最近完成轮次前缀）', () => {
+    probeIf(guard)('boundary 解析：显式 atSeq 走 exact 切点，省略才取最近完成轮次前缀', () => {
       const src = read(p, f)
+      if (/resolveForkBoundary\(stored, cut\)/.test(src)) {
+        // 0.4.0-rc.1+：fork 请求映射为 ForkCut union；exact 只认真实 seq
+        expect(src).toMatch(/cut = request\.atSeq === void 0 \? \{ kind: "latest-completed-turn" \} : \{/)
+        expect(src).toMatch(/kind: "exact",\s*seq: SessionSeq\(request\.atSeq\)/)
+        expect(src).toMatch(/case "exact": return stored\[cut\.seq\]\?\.seq === cut\.seq \? cut\.seq : void 0;/)
+        // 省略 atSeq 时仍以最后一条 turn/end 为锚（0.4.0 起再接 throughStandaloneTail）
+        expect(src).toMatch(/const turnEnd = stored\.findLast\(\(event\) => event\.type === "turn\/end"\);/)
+        expect(src).toMatch(/case "latest-completed-turn":[\s\S]{0,160}throughStandaloneTail\(stored, turnEnd\)\.seq/)
+        return
+      }
       expect(src).toMatch(/const boundary = atSeq \?\? latestCompletedPrefixBoundary\(source\.events\);/)
-      // 前缀解析以最后一条 turn/end 为锚（插件传的 cutSeq 同源，不会被跳过）
       expect(src).toMatch(/const lastTurnEnd = events\.findLast\(\(event\) => event\.type === "turn\/end"\);/)
     })
 
-    probeIf(guard)('boundary 必须是真实事件 seq（events[boundary]?.seq !== boundary 即 fork-unavailable）', () => {
-      expect(read(p, f)).toMatch(/source\.events\[boundary\]\?\.seq !== boundary\) throw new RemoteError\("session\/fork-unavailable"/)
+    probeIf(guard)('boundary 必须是已存储的真实事件 seq（否则 fork-unavailable / INVALID_BOUNDARY）', () => {
+      const src = read(p, f)
+      if (/resolveForkBoundary\(stored, cut\)/.test(src)) {
+        // 0.4.0-rc.1 起只从 stored events 选切点（冷读取的内存 closer 不参与）
+        expect(src).toMatch(/source\.data\.readEvents\(SessionLogOffset\(0\), source\.persistedEventCount \?\? SessionLogOffset\(source\.cursor \+ 1\)\)/)
+        expect(src).toMatch(/if \(boundary === void 0\) throw new RemoteError\("session\/fork-unavailable"/)
+        // 存储层双保险：at 越界或非已存储事件抛 INVALID_BOUNDARY
+        const dataSrc = read('dsh-session-data', '/lib/index.js')
+        expect(dataSrc).toMatch(/if \(at >= events\.length\) throw new SessionForkError/)
+        expect(dataSrc).toMatch(/if \(stored !== void 0 && at >= stored\) throw new SessionForkError/)
+        expect(dataSrc).toMatch(/if \(events\[at\]\?\.seq !== at\) throw new SessionForkError/)
+        return
+      }
+      expect(src).toMatch(/source\.events\[boundary\]\?\.seq !== boundary\) throw new RemoteError\("session\/fork-unavailable"/)
     })
 
     probeIf(guard)('seed = buildForkSeed(events, boundary) 且 inheritedEventCount = boundary + 1（0.3.0 起下移到 SessionData）', () => {
@@ -217,7 +239,7 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
         expect(src).toMatch(/import \{ buildForkSeed \} from "@deepseek-ai\/dsh-session\/fork";/)
         return
       }
-      // 0.3.0-rc.4：Host 只把 boundary 作为 at 交给 source.data.fork；seed 与
+      // 0.3.0-rc.4+：Host 只把 boundary 作为 at 交给 source.data.fork；seed 与
       // inheritedEventCount 在 dsh-session-data 的 buildForkCreation 里构造。
       expect(src).toMatch(/source\.data\.fork\(childId, \{\s*at: boundary,/)
       const dataPkg = 'dsh-session-data'
@@ -225,8 +247,36 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
       expect(has(dataPkg, dataFile)).toBe(true)
       const dataSrc = read(dataPkg, dataFile)
       expect(dataSrc).toMatch(/seed: buildForkSeed\(events, at\),/)
+      if (/const endSeq = SessionLogOffset\(at \+ 1\);/.test(dataSrc)) {
+        // 0.4.0-rc.1+：endSeq 变量复用给 inheritedEventCount 与 parentSource.endSeq
+        expect(dataSrc).toMatch(/const endSeq = SessionLogOffset\(at \+ 1\);/)
+        expect(dataSrc).toMatch(/inheritedEventCount: endSeq,/)
+        expect(dataSrc).toMatch(/parentSource: \{\s*sessionId: source\.header\.id,\s*endSeq\s*\}/)
+        return
+      }
       expect(dataSrc).toMatch(/inheritedEventCount: SessionLogOffset\(at \+ 1\),/)
       expect(dataSrc).toMatch(/parentSource: \{\s*sessionId: source\.header\.id,/)
+    })
+  })
+
+  describe('客户端 timer 服务键（0.4.0-alpha.2 起 timer → std:timer，I53）', () => {
+    // 插件 client 入口曾把 timer 写进 inject 并用 ctx.timer 复位复制提示。
+    // 0.4.0-alpha.2 起官方 timer 服务键改为 std:timer、旧 ctx.timer 移除——
+    // 继续声明旧键会让整个 client fiber 永远 pending（UI 全灭）。探针钉两件事：
+    // 官方只注册 std:timer；插件入口改用原生定时器且不再声明任何 timer 服务
+    // （也不写 std:timer，以维持对 0.4.0 前各线的 peer 兼容）。
+    const p = 'cordis-plugin-timer'
+    const f = '/lib/index.js'
+    const guard = () => has(p, f)
+
+    probeIf(guard)('timer 以 std:timer 注册，插件 client 入口不声明旧 timer/std:timer', () => {
+      const src = read(p, f)
+      expect(src).toMatch(/super\(ctx, "std:timer"\)/)
+      expect(src).not.toMatch(/super\(ctx, "timer"\)/)
+      const entry = fs.readFileSync(new URL('../../src/client/entry.ts', import.meta.url), 'utf8')
+      expect(entry).toMatch(/inject:\s*\['slots', 'sessions', 'workspaces', 'uiWorkspace'\]/)
+      expect(entry).not.toMatch(/'timer'/)
+      expect(entry).not.toMatch(/'std:timer'/)
     })
   })
 
@@ -780,6 +830,29 @@ describe('官方 API 字段探针（dsh 安装目录）', () => {
       expect(src).toMatch(/readAttachment\((?:attachment: ImageAttachmentRef|attachmentId: string)\)/)
       // 返回值形状两代一致：引用 + 解码字节（回填侧按 value.data 建 File）
       expect(src).toMatch(/data: Uint8Array/)
+    })
+  })
+
+  describe('工作区多目录环境（I54：0.4.0+ 多目录工作区覆盖的官方读取面）', () => {
+    // 插件经 ctx.get('workspaceRegistry') 可选读取环境目录（environments.get /
+    // resolveBySession）并从会话日志的 environment/change 取跟随环境；这些
+    // 面任一改名/移位，多目录覆盖会静默回退成单根（旧版行为），探针先红。
+    const ws = 'dsh-workspace'
+    probeIf(() => has(ws, '/lib/types/types.d.ts') && has(ws, '/lib/types/index.d.ts'))('workspaceRegistry.environments / resolveBySession / 环境资源形状在位', () => {
+      const types = read(ws, '/lib/types/types.d.ts')
+      const index = read(ws, '/lib/types/index.d.ts')
+      expect(index).toMatch(/readonly environments: EnvironmentStore;/)
+      expect(index).toMatch(/resolveBySession\(sessionId: SessionId\): Workspace \| undefined;/)
+      expect(types).toMatch(/readonly defaultEnvironmentId: EnvironmentId;/)
+      expect(types).toMatch(/get\(id: EnvironmentId\): Environment \| undefined;/)
+      expect(types).toMatch(/readonly resources: readonly \[EnvironmentResource, \.\.\.EnvironmentResource\[\]\];/)
+      expect(types).toMatch(/readonly kind: 'dir';/)
+    })
+
+    probeIf(() => has('dsh-session-environment', '/lib/types/index.d.ts'))('environment/change 事件声明（{ id: string }，最后一条生效）', () => {
+      const src = read('dsh-session-environment', '/lib/types/index.d.ts')
+      expect(src).toMatch(/'environment\/change':\s*\{\s*(?:\/\*[\s\S]*?\*\/\s*)*id: string;/)
+      expect(src).toMatch(/The last event alone answers which/)
     })
   })
 })

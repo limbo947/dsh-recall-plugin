@@ -108,6 +108,46 @@ export function createMaintenance(ctx: HostContext, rt: Runtime, snaps: Snapshot
   // 平台选择的脚本模板（gc/purge 两套模板同名导出）
   const S = rt.scripts
 
+  // I54：快照覆盖目录集合；旧/单根条目缺 roots 时等价 [root]
+  function snapRoots(snap: SnapshotInfo | undefined, fallbackRoot: string): string[] {
+    if (!snap) return [fallbackRoot]
+    if (Array.isArray(snap.roots) && snap.roots.length) return snap.roots
+    return snap.root ? [snap.root] : [fallbackRoot]
+  }
+
+  // 解析并守卫全部目标 store（主目录 + 多目录其余目录）；任一缺失/无可写
+  // 格式整体跳过该组（与单根既有「缺 store 或格式拒写就跳过」语义一致）
+  async function readyStores(groups: Map<string, string[]>): Promise<Array<{ root: string; store: StoreInfo; ids: string[] }> | null> {
+    const out: Array<{ root: string; store: StoreInfo; ids: string[] }> = []
+    for (const [sroot, ids] of groups) {
+      let store: StoreInfo | null = state.stores.get(sroot) || null
+      if (!store) {
+        // 冷启动时 store 缓存可能还没建：现场解析一次而不是直接跳过——
+        // 跳过会让快照永远清不掉（sweep 每轮都 miss）
+        try { store = await rt.resolveStore(sroot) } catch (error) { store = null }
+      }
+      if (!store || !state.gitExe) return null
+      // A3：格式守卫——拒写态下不删 tag（tag 删了而索引写被拒会留下失配状态；
+      // 告警由 guard 侧节流 recordError，不中断宿主）
+      if (!(await snaps.guardStoreFormat(store))) return null
+      out.push({ root: sroot, store, ids })
+    }
+    return out
+  }
+
+  // 删除一批快照在各覆盖目录 store 的 tag、内存条目并重写索引（单根与
+  // 多目录共用；任一步失败走调用方既有 best-effort 记录）
+  async function purgeStores(stores: Array<{ root: string; store: StoreInfo; ids: string[] }>, idsToDelete: string[], saveRoots: string[], sessionId: string | null): Promise<void> {
+    if (!state.gitExe) throw new Error('git 不可用')
+    for (const s of stores) {
+      for (let i = 0; i < s.ids.length; i += 100) {
+        await rt.runShell(S.purgeTagsScript(s.store, state.gitExe, s.ids.slice(i, i + 100).map((id) => 'snap-' + id)), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+      }
+    }
+    for (const id of idsToDelete) state.snapshots.delete(id)
+    for (const root of saveRoots) await snaps.saveIndex(root, sessionId)
+  }
+
   // 删除一个会话的全部快照：按 root 分组（同一会话可能换过工作目录），
   // tag 分块删除规避命令行长度上限，索引重写交给 snaps.saveIndex。
   // best-effort：单块失败只记日志，剩余块继续；tag 残留由下次清理幂等收尾。
@@ -122,22 +162,19 @@ export function createMaintenance(ctx: HostContext, rt: Runtime, snaps: Snapshot
     }
     let purged = 0
     for (const [root, ids] of byRoot) {
-      let store: StoreInfo | null = state.stores.get(root) || null
-      if (!store) {
-        // 冷启动时 store 缓存可能还没建：现场解析一次而不是直接跳过——
-        // 跳过会让该 root 的快照永远清不掉（sweep 每轮都 miss）
-        try { store = await rt.resolveStore(root) } catch (error) { store = null }
-      }
-      if (!store || !state.gitExe) continue
-      // A3：格式守卫——拒写态下不删 tag（tag 删了而索引写被拒会留下失配状态；
-      // 告警由 guard 侧节流 recordError，不中断宿主）
-      if (!(await snaps.guardStoreFormat(store))) continue
-      try {
-        for (let i = 0; i < ids.length; i += 100) {
-          await rt.runShell(S.purgeTagsScript(store, state.gitExe, ids.slice(i, i + 100).map((id) => 'snap-' + id)), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+      // I54：多目录快照的其余目录同样要清 tag（各 store 各自有副本）
+      const storeTags = new Map<string, string[]>()
+      for (const id of ids) {
+        for (const sroot of snapRoots(state.snapshots.get(id), root)) {
+          const arr = storeTags.get(sroot)
+          if (arr) { if (arr.indexOf(id) < 0) arr.push(id) }
+          else storeTags.set(sroot, [id])
         }
-        for (const id of ids) state.snapshots.delete(id)
-        await snaps.saveIndex(root, sessionId)
+      }
+      const stores = await readyStores(storeTags)
+      if (!stores) continue
+      try {
+        await purgeStores(stores, ids, stores.map((s) => s.root), sessionId)
         purged += ids.length
       } catch (error) {
         // 已告警；单个会话清理失败不阻断其余（purged 照常累计已成功的）
@@ -198,20 +235,18 @@ export function createMaintenance(ctx: HostContext, rt: Runtime, snaps: Snapshot
     if (!victimsMap.size) return 0
     let dropped = 0
     for (const [root, victims] of victimsMap) {
-      let store: StoreInfo | null = state.stores.get(root) || null
-      if (!store) {
-        // 现场解析失败按无 store 跳过该 root（与 sweepDeletedSessions 同款理由）
-        try { store = await rt.resolveStore(root) } catch (error) { store = null }
-      }
-      if (!store || !state.gitExe) continue
-      // A3：格式守卫——拒写态下不删 tag（同 purgeSession 的理由）
-      if (!(await snaps.guardStoreFormat(store))) continue
-      try {
-        for (let i = 0; i < victims.length; i += 100) {
-          await rt.runShell(S.purgeTagsScript(store, state.gitExe, victims.slice(i, i + 100).map((v) => 'snap-' + v.id)), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+      const storeTags = new Map<string, string[]>()
+      for (const v of victims) {
+        for (const sroot of snapRoots(state.snapshots.get(v.id), root)) {
+          const arr = storeTags.get(sroot)
+          if (arr) { if (arr.indexOf(v.id) < 0) arr.push(v.id) }
+          else storeTags.set(sroot, [v.id])
         }
-        for (const v of victims) state.snapshots.delete(v.id)
-        await snaps.saveIndex(root, null)
+      }
+      const stores = await readyStores(storeTags)
+      if (!stores) continue
+      try {
+        await purgeStores(stores, victims.map((v) => v.id), stores.map((s) => s.root), null)
         dropped += victims.length
         console.error('recall enforceLimits dropped ' + victims.length + ' oldest snapshots for: ' + root + ' (max ' + config.maxSnapshotsPerWorkspace + ')')
       } catch (error) {
@@ -231,20 +266,18 @@ export function createMaintenance(ctx: HostContext, rt: Runtime, snaps: Snapshot
     if (!victimsMap.size) return 0
     let dropped = 0
     for (const [root, victims] of victimsMap) {
-      let store: StoreInfo | null = state.stores.get(root) || null
-      if (!store) {
-        // 现场解析失败按无 store 跳过该 root（与 enforceLimits 同款理由）
-        try { store = await rt.resolveStore(root) } catch (error) { store = null }
-      }
-      if (!store || !state.gitExe) continue
-      // A3：格式守卫——拒写态下不删 tag（同 purgeSession 的理由）
-      if (!(await snaps.guardStoreFormat(store))) continue
-      try {
-        for (let i = 0; i < victims.length; i += 100) {
-          await rt.runShell(S.purgeTagsScript(store, state.gitExe, victims.slice(i, i + 100).map((v) => 'snap-' + v.id)), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+      const storeTags = new Map<string, string[]>()
+      for (const v of victims) {
+        for (const sroot of snapRoots(state.snapshots.get(v.id), root)) {
+          const arr = storeTags.get(sroot)
+          if (arr) { if (arr.indexOf(v.id) < 0) arr.push(v.id) }
+          else storeTags.set(sroot, [v.id])
         }
-        for (const v of victims) state.snapshots.delete(v.id)
-        await snaps.saveIndex(root, null)
+      }
+      const stores = await readyStores(storeTags)
+      if (!stores) continue
+      try {
+        await purgeStores(stores, victims.map((v) => v.id), stores.map((s) => s.root), null)
         dropped += victims.length
         console.error('recall enforceRetention dropped ' + victims.length + ' expired snapshots for: ' + root + ' (retention ' + config.retentionDays + 'd)')
       } catch (error) {
@@ -287,6 +320,28 @@ export function createMaintenance(ctx: HostContext, rt: Runtime, snaps: Snapshot
       rt.recordError('recall maintenance failed: ' + String(error))
     }
     state.gcLastAt.set(store.git, ok ? Date.now() : Date.now() - config.gcHours * 3600000 + GC_RETRY_BACKOFF_MS)
+    // I54：多目录工作区其余目录各有独立影子仓库；主仓库触发 gc 时一并
+    // 回收（逐 store best-effort，失败按退避回拨，不影响主仓库结果）
+    const extras: StoreInfo[] = []
+    if (state.gitExe && typeof rt.resolveRoots === 'function') {
+      try {
+        for (const r of await rt.resolveRoots(sessionId)) {
+          if (!r || r === root) continue
+          const st = state.stores.get(r)
+          if (st && st.git && st.git !== store.git) extras.push(st)
+        }
+      } catch (error) { /* 其余目录解析失败不影响主仓库 gc */ }
+    }
+    for (const extra of extras) {
+      try {
+        await rt.runShell(S.gcScript(extra, state.gitExe), { timeoutMs: GC_TIMEOUT_MS, stdoutMaxBytes: 4096 })
+        state.gcLastAt.set(extra.git, Date.now())
+      } catch (error) {
+        rt.recordError('recall gc failed for ' + extra.git + ': ' + String(error))
+        state.gcLastAt.set(extra.git, Date.now() - config.gcHours * 3600000 + GC_RETRY_BACKOFF_MS)
+      }
+      state.gcCount.set(extra.git, 0)
+    }
     return true
   }
 
@@ -327,7 +382,8 @@ export function createMaintenance(ctx: HostContext, rt: Runtime, snaps: Snapshot
     for (const snap of state.snapshots.values()) {
       if (!snap) continue
       const owner = state.stores.get(snap.root)
-      if ((owner && owner.dir === dir) || (root && snap.root === root)) n++
+      const covers = Array.isArray(snap.roots) && root !== null && snap.roots.indexOf(root) >= 0
+      if ((owner && owner.dir === dir) || (root && (snap.root === root || covers))) n++
     }
     return n
   }

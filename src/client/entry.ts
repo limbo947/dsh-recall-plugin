@@ -40,7 +40,11 @@ window.__ModuleLoader__.load({
       // 起该服务即存在，声明安全；0.1.1-rc.2 无此服务（同线亦无 sessions/
       // workspaces），声明会令 fiber pending——该线段已从 peer 范围移除
       // （见 compat-audit I37「服务可用性」）。
-      inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'timer'],
+      // 不注入 timer（compat-audit I53）：0.4.0-alpha.2 起官方 timer 服务键迁到
+      // std:timer、旧键消失，声明它会让整个 client fiber 永远 pending（UI 全灭）；
+      // 插件仅用它做复制成功提示的 1.2s 复位，原生 setTimeout 足以覆盖且对
+      // 新旧 dsh 同行为，故彻底移除该服务依赖（也不改声明 std:timer，旧版无此键）。
+      inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace'],
       apply: createApp(React)
     } as ClientPluginObject
   }

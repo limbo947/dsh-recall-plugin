@@ -36,8 +36,8 @@ export interface RoutesManageDeps {
   runLimited<T>(tasks: Array<() => Promise<T>>, concurrency: number): Promise<void>
   listExcludeFiles(): Promise<Map<string, { store: StoreInfo; roots: string[] }>>
   dumpStores(): Promise<Map<string, StoreDumpInfo>>
-  locateSnapshotOnDisk(id: string): Promise<{ store: StoreInfo; root: string } | null>
-  collectAllSnapshotRecords(): Promise<Map<string, { id: string; root: string | null; sessionId: string | null; time: number }>>
+  locateSnapshotOnDisk(id: string): Promise<{ store: StoreInfo; root: string; roots?: string[] } | null>
+  collectAllSnapshotRecords(): Promise<Map<string, { id: string; root: string | null; sessionId: string | null; time: number; roots?: string[] }>>
   listCache: { at: number; items: ManageListItem[] | null; stale: boolean; refreshing: Promise<void> | null }
   excludeCache: { at: number; payload: { ok: boolean; files: Array<{ path: string; home: boolean; roots: string[]; content: string }>; unsupported?: boolean } | null }
   usageCache: { at: number; payload: { ok: true; bytes: number; gitAvailable: boolean; homeStores: number; fallbackStores: number } | null }
@@ -81,13 +81,20 @@ export function createRoutesManage(deps: RoutesManageDeps) {
     // 去重只用 id（消息 ID 全局唯一）：带 root 进 key 会让同一快照因
     // 「磁盘来源 root 缺失 / 内存来源 root 齐全」出现两条重复行
     const byId = new Map<string, ManageListItem>()
-    function push(id: string, time: number | null, root: string | null, sessionId: string | null | undefined, files?: boolean): void {
+    function cleanRoots(roots: unknown): string[] | undefined {
+      if (!Array.isArray(roots)) return undefined
+      const list: string[] = []
+      for (const r of roots) if (typeof r === 'string' && r && list.indexOf(r) < 0) list.push(r)
+      return list.length > 1 ? list : undefined
+    }
+    function push(id: string, time: number | null, root: string | null, sessionId: string | null | undefined, files?: boolean, roots?: string[]): void {
       if (!id || typeof id !== 'string') return
       // F-G1 防御性展示过滤：修复前 rebuildOrphans 曾把 safety tag
       // （pre-rollback-<ts>）strip 前缀后写进 index.json——存量污染条目
       // 不做迁移清理（一次性数据，代价收益不划算），这里挡住可见性：
       // 安全快照不是消息快照，本就不该出现在管理列表/树里。
       if (isSafetySnapshotId(id)) return
+      const rootList = cleanRoots(roots)
       const old = byId.get(id)
       if (!old) {
         const rec: ManageListItem = {
@@ -103,12 +110,14 @@ export function createRoutesManage(deps: RoutesManageDeps) {
         if (liveText) rec.messageText = liveText
         // issue #31：仅消息条目在树上标「仅消息」（缺省＝有文件树，与读侧同口径）
         if (files === false) rec.files = false
+        if (rootList) rec.roots = rootList
         byId.set(id, rec)
         allItems.push(rec)
         return
       }
       // 与 collectAllSnapshotRecords 同款补全：磁盘先占位、内存后补全 root
       if (!old.root && root) { old.root = root; old.workspace = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || null }
+      if (!old.roots && rootList) old.roots = rootList
       if (!old.sessionId && sessionId) { old.sessionId = sessionId; old.sessionTitle = liveTitleFast(sessionId) }
       // 与 !old 分支同规（live 命中才写字段）：null 落进属性会让 client
       // 误判「已查过」而跳过 messages 冷读——冷会话快照永远只显示消息 ID
@@ -123,13 +132,16 @@ export function createRoutesManage(deps: RoutesManageDeps) {
         if (!e || typeof e.id !== 'string') continue
         // root 优先取 root.txt（info.root，resolveStore 写下的权威映射）：index.json
         // 条目里的 e.root 曾出现丢失反斜杠的坏数据（哈希↔root 错位，删除落到空
-        // store），root.txt 是每次 resolveStore 都重写的规范源，兜底才用条目值
-        push(e.id, e.time, baseRoot || (typeof e.root === 'string' && e.root) || null, e.sessionId, e.files)
+        // store），root.txt 是每次 resolveStore 都重写的规范源，兜底才用条目值；
+        // I54 多目录条目例外：e.root 是主目录权威值（其余目录 store 的 root.txt
+        // 写的是该其余目录，不能用它当归属）
+        const hasRoots = Array.isArray(e.roots) && e.roots.length > 1 && typeof e.root === 'string' && e.root
+        push(e.id, e.time, hasRoots ? e.root : (baseRoot || (typeof e.root === 'string' && e.root) || null), e.sessionId, e.files, e.roots)
       }
     }
     // 内存兜底（刚拍未落盘的保险，正常已被磁盘 dump 覆盖）
     for (const [id, s] of state.snapshots.entries()) {
-      push(id, s.time, s.root, s.sessionId, s.files)
+      push(id, s.time, s.root, s.sessionId, s.files, s.roots)
     }
     allItems.sort((a, b) => (b.time || 0) - (a.time || 0))
     return allItems
@@ -166,47 +178,78 @@ export function createRoutesManage(deps: RoutesManageDeps) {
       records = new Map()
       for (const it of listCache.items) {
         if (!it || typeof it.id !== 'string') continue
-        records.set(it.id, { id: it.id, root: it.root || null, sessionId: it.sessionId || null, time: typeof it.time === 'number' ? it.time : 0 })
+        const rec: { id: string; root: string | null; sessionId: string | null; time: number; roots?: string[] } = {
+          id: it.id, root: it.root || null, sessionId: it.sessionId || null, time: typeof it.time === 'number' ? it.time : 0
+        }
+        if (Array.isArray(it.roots) && it.roots.length > 1) rec.roots = it.roots
+        records.set(it.id, rec)
       }
     } else {
       records = await collectAllSnapshotRecords()
     }
+    // I54：按主目录分组选锁，但多目录条目的其余目录也必须一起锁（它们
+    // 各自有独立 store 队列，且可能本身就是另一工作区的主目录）
     const byRoot = new Map<string, string[]>()
+    const lockRoots = new Set<string>()
     for (const rec of records.values()) {
       if (!match(rec) || !rec.root) continue
-      // get-or-create 守卫（A6）：替代 `get(...)!` 断言
       const list = byRoot.get(rec.root)
       if (list) list.push(rec.id)
       else byRoot.set(rec.root, [rec.id])
+      lockRoots.add(rec.root)
+      if (Array.isArray(rec.roots)) for (const r of rec.roots) if (r) lockRoots.add(r)
     }
     let deleted = 0
     // 批量删除跨多个 root：等这些 root 的链尾全部落地再动手——与同仓库的
     // 快照/回退互斥，但不阻塞无关工作区
-    await enqueueMany(Array.from(byRoot.keys()), async () => {
+    await enqueueMany(Array.from(lockRoots), async () => {
       for (const [root, rootIds] of byRoot) {
-        let store: StoreInfo | null = state.stores.get(root) || null
-        if (!store) {
-          // 现场解析失败按无 store 跳过该 root（其余 root 继续清理）
-          try { store = await rt.resolveStore(root) } catch (error) { store = null }
+        // I54：每个主目录组内按覆盖目录归集待删 tag；任一 store 不可用或
+        // 格式拒写则整组跳过（避免只删一半 store 留下 tag/索引失配）
+        const storeTags = new Map<string, string[]>()
+        for (const id of rootIds) {
+          const rec = records.get(id)
+          const list = rec && Array.isArray(rec.roots) && rec.roots.length ? rec.roots : [root]
+          for (const sroot of list) {
+            if (!sroot) continue
+            const arr = storeTags.get(sroot)
+            if (arr) { if (arr.indexOf(id) < 0) arr.push(id) }
+            else storeTags.set(sroot, [id])
+          }
         }
-        if (!store) continue
-        // A3：格式守卫——拒写态下该 root 跳过（批量删除为 best-effort 语义，
-        // 其余 root 照常；告警由 guard 侧节流 recordError）
-        if (!(await snaps.guardStoreFormat(store))) continue
+        const stores: Array<{ root: string; store: StoreInfo; ids: string[] }> = []
+        let ready = true
+        for (const [sroot, ids] of storeTags) {
+          let store: StoreInfo | null = state.stores.get(sroot) || null
+          if (!store) {
+            // 现场解析失败按无 store 跳过该组（其余组继续清理）
+            try { store = await rt.resolveStore(sroot) } catch (error) { store = null }
+          }
+          if (!store) { ready = false; break }
+          // A3：格式守卫——拒写态下跳过（批量删除为 best-effort 语义；
+          // 告警由 guard 侧节流 recordError）
+          if (!(await snaps.guardStoreFormat(store))) { ready = false; break }
+          stores.push({ root: sroot, store, ids })
+        }
+        if (!ready) continue
         try {
           if (state.gitExe) {
             // tag 分块删除：win32 命令行有 32767 字符上限，整批传大量 tag 会
             // 在长历史工作区上爆掉；与 maintenance.purgeSession 同款 100 个/块。
-            const tags = rootIds.map((id) => 'snap-' + id)
-            for (let i = 0; i < tags.length; i += 100) {
-              await rt.runShell(rt.scripts.purgeTagsScript(store, state.gitExe, tags.slice(i, i + 100)), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+            for (const s of stores) {
+              const tags = s.ids.map((id) => 'snap-' + id)
+              for (let i = 0; i < tags.length; i += 100) {
+                await rt.runShell(rt.scripts.purgeTagsScript(s.store, state.gitExe, tags.slice(i, i + 100)), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+              }
             }
           }
-          if (!state.indexLoaded.has(root)) {
-            try { await snaps.loadIndex(root, sessionId) } catch (error) { /* 载入失败照常重写，退化为旧行为 */ }
+          for (const s of stores) {
+            if (!state.indexLoaded.has(s.root)) {
+              try { await snaps.loadIndex(s.root, sessionId) } catch (error) { /* 载入失败照常重写，退化为旧行为 */ }
+            }
           }
           for (const id of rootIds) state.snapshots.delete(id)
-          await snaps.saveIndex(root, sessionId)
+          for (const s of stores) await snaps.saveIndex(s.root, sessionId)
           deleted += rootIds.length
         } catch (error) {
           // 单个 root 失败不阻断其他 root：best-effort，错误进状态页可见的
@@ -666,6 +709,7 @@ export function createRoutesManage(deps: RoutesManageDeps) {
         // 「不存在」。解析链：内存命中 → Client 透传的条目 root → 磁盘 index 反查。
         let snap = state.snapshots.get(id) || null
         let snapRoot = snap ? snap.root : root
+        let snapRoots: string[] | null = snap && Array.isArray(snap.roots) && snap.roots.length > 1 ? snap.roots.slice() : null
         let store: StoreInfo | null = null
         if (snapRoot) {
           // 解析失败按无 store：下落 locateSnapshotOnDisk 磁盘兜底链
@@ -674,7 +718,7 @@ export function createRoutesManage(deps: RoutesManageDeps) {
         if (!store) {
           // 兜底：扫 home 容器与降级目录的 index.json，找到含该 id 的 store
           const found = await locateSnapshotOnDisk(id)
-          if (found) { store = found.store; snapRoot = found.root }
+          if (found) { store = found.store; snapRoot = found.root; if (found.roots && found.roots.length > 1) snapRoots = found.roots }
         }
         if (!store) return { ok: false, code: E.RECALL_NO_SNAPSHOT, message: '该快照不存在' }
         // A3：格式守卫——拒写态下拒绝删除并给出可行动提示（code 供 client 渲染）
@@ -686,22 +730,45 @@ export function createRoutesManage(deps: RoutesManageDeps) {
         // 才会尝试）或 locateSnapshotOnDisk（同时给出 root: string）——两条路径
         // store 非 null 时 snapRoot 必非 null
         const finalRoot = snapRoot!
-        await enqueueFor(finalRoot, async () => {
+        // I54：多目录快照逐个覆盖目录删 tag/重写索引；任一其余目录格式拒写
+        // 则整体拒绝（避免只删一半 store 留下 tag/索引失配）
+        const purgeTargets: Array<{ root: string; store: StoreInfo }> = [{ root: finalRoot, store: finalStore }]
+        if (snapRoots) {
+          for (const r of snapRoots) {
+            if (!r || r === finalRoot) continue
+            let st: StoreInfo | null = state.stores.get(r) || null
+            if (!st) {
+              try { st = await rt.resolveStore(r) } catch (error) { st = null }
+            }
+            if (!st) return { ok: false, code: E.RECALL_NO_STORE, message: '快照存储不可用' }
+            if (!(await snaps.guardStoreFormat(st))) {
+              return { ok: false, code: E.RECALL_FORMAT_BLOCKED, message: '磁盘格式不受支持，已停止写入；详见「最近错误」' }
+            }
+            purgeTargets.push({ root: r, store: st })
+          }
+        }
+        const runDelete = async () => {
           if (state.gitExe) {
-            await rt.runShell(rt.scripts.purgeTagsScript(finalStore, state.gitExe, ['snap-' + id]), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+            for (const t of purgeTargets) {
+              await rt.runShell(rt.scripts.purgeTagsScript(t.store, state.gitExe, ['snap-' + id]), { timeoutMs: 120000, stdoutMaxBytes: 4096 })
+            }
           }
           // 兜底路径到这里时内存可能还没载入过该 root 的索引——先 loadIndex
           // 补齐内存视图，再删目标条目后重写，避免用残缺内存覆盖同 store
           // 其余磁盘快照。
-          if (!state.indexLoaded.has(finalRoot)) {
-            try { await snaps.loadIndex(finalRoot, sessionId) } catch (error) { /* 载入失败照常重写，退化为旧行为 */ }
+          for (const t of purgeTargets) {
+            if (!state.indexLoaded.has(t.root)) {
+              try { await snaps.loadIndex(t.root, sessionId) } catch (error) { /* 载入失败照常重写，退化为旧行为 */ }
+            }
           }
           state.snapshots.delete(id)
-          await snaps.saveIndex(finalRoot, sessionId)
+          for (const t of purgeTargets) await snaps.saveIndex(t.root, sessionId)
           // 列表缓存失效：Client 删除后会立刻 refresh，必须看到最新状态
           listCache.items = null
           usageCache.payload = null
-        })
+        }
+        if (purgeTargets.length > 1) await enqueueMany(purgeTargets.map((t) => t.root), runDelete)
+        else await enqueueFor(finalRoot, runDelete)
         return { ok: true }
       }
       if (op === 'deleteAll') {
@@ -721,10 +788,28 @@ export function createRoutesManage(deps: RoutesManageDeps) {
       }
       if (op === 'gc') {
         // 带会话上下文：只 gc 该会话的工作区；无上下文（设置卡片）：全部已知
-        // store 逐个 gc。两者都排进串行队列，与快照互斥。
-        const done = sessionId
-          ? await enqueueFor(await rt.resolveRoot(sessionId), () => maint.runGc(sessionId, true))
-          : await enqueueMany(Array.from(state.stores.keys()), () => maint.runGcAll())
+        // store 逐个 gc。两者都排进串行队列，与快照互斥；I54 多目录会话
+        // 要锁住主目录与其余目录的全部队列
+        let done: boolean
+        if (sessionId) {
+          let roots: string[] = []
+          if (typeof rt.resolveRoots === 'function') {
+            try { roots = await rt.resolveRoots(sessionId) } catch (error) { roots = [] }
+          }
+          if (!roots.length) {
+            const root = await rt.resolveRoot(sessionId)
+            roots = root ? [root] : []
+          }
+          done = roots.length > 1
+            ? await enqueueMany(roots, () => maint.runGc(sessionId, true))
+            : await enqueueFor(roots[0] ?? null, () => maint.runGc(sessionId, true))
+        } else {
+          const locks = new Set(state.stores.keys())
+          for (const s of state.snapshots.values()) {
+            if (s && Array.isArray(s.roots)) for (const r of s.roots) if (r) locks.add(r)
+          }
+          done = await enqueueMany(Array.from(locks), () => maint.runGcAll())
+        }
         // gc 后占用显著下降：立即失效占用缓存，设置页 refresh 必须看到新值
         usageCache.payload = null
         return { ok: true, gc: Boolean(done) }

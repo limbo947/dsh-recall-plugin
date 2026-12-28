@@ -229,6 +229,8 @@ export interface ManageListItem {
   messageText?: string
   // issue #31：false = 该条只有对话回退，管理树标「仅消息」
   files?: boolean
+  // I54：多目录快照覆盖的全部目录（主目录在首）；单根/旧 Host 省略
+  roots?: string[]
 }
 
 export interface ManageArgs {

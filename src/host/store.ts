@@ -12,14 +12,16 @@
 
 import os from 'node:os'
 import fs from 'node:fs'
+import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn as childSpawn } from 'node:child_process'
 import * as pwshScripts from './scripts.pwsh.js'
 import * as posixScripts from './scripts.posix.js'
 import { classifyEnvError } from './diagnostics.js'
+import { liveEventsOf } from './session-info.js'
 import type { Runtime, SharedState, StoreInfo, ShellRunOptions, ErrorRecord, ShellDialect, EnsureGitResult } from '../types/state.js'
 import type { PwshScripts, PosixScripts } from '../types/scripts.js'
-import type { HostContext, Session, SessionQueryEngine, ShellExecutor, ShellExecRequest, ShellRunResult, WorkingDirectoryService } from '../types/dsh-contract.js'
+import type { HostContext, Session, SessionEvent, SessionQueryEngine, ShellExecutor, ShellExecRequest, ShellRunResult, WorkingDirectoryService, WorkspaceRegistryLike, EnvironmentLike } from '../types/dsh-contract.js'
 import type { ResolvedConfig } from '../types/config.js'
 
 // home 不可写时迁移重试的节流间隔：避免每条消息都白试一次注定失败的迁移
@@ -123,6 +125,49 @@ export function judgeShellDialect(res: ShellRunResult | null | undefined): Shell
   if (!res || res.exitCode !== 0) return 'bash'
   const text = (res.stdout && res.stdout.text) || ''
   return text.indexOf(SHELL_PROBE_SENTINEL) >= 0 ? 'pwsh' : 'bash'
+}
+
+// 路径包含判断（I54 多目录环境过滤，语义对齐官方 session-environment 的
+// within）：词法比较，win32 下折叠大小写。空/非绝对路径交给调用方先过滤。
+export function withinDir(root: string, candidate: string): boolean {
+  const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p)
+  const rel = path.relative(fold(root), fold(candidate))
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+}
+
+// 环境其余目录过滤（I54，纯逻辑供单测）：与官方 usableDirectories 同规——
+// 去掉重复/非绝对、必须解析到自身物理路径的现存目录、不能等于或在主目录
+// 内、不能被另一候选项包含；额外排除「包含主目录」的祖先候选（插件影子
+// 仓库按目录独立快照，重叠树会互相回退，官方只排除主目录内部方向）。
+// inspect 返回 path 的物理目录或 null（单测注入假实现）。
+export function selectUsableEnvironmentDirs(
+  candidates: readonly string[],
+  mainRoots: readonly string[],
+  inspect: (p: string) => string | null
+): string[] {
+  const unique: string[] = []
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw || !path.isAbsolute(raw)) continue
+    if (unique.indexOf(raw) < 0) unique.push(raw)
+  }
+  const present: string[] = []
+  for (const c of unique) {
+    if (inspect(c) !== c) continue
+    if (mainRoots.some((m) => m && (withinDir(m, c) || withinDir(c, m)))) continue
+    present.push(c)
+  }
+  return present.filter((c) => !present.some((other) => other !== c && withinDir(other, c)))
+}
+
+// 会话日志最新一条 environment/change 记下的环境 id（0.4.0+ 官方
+// session-environment 在首轮开始记录，之后环境切换由新事件覆盖）。
+export function environmentIdFromEvents(events: readonly SessionEvent[] | null | undefined): string | null {
+  if (!Array.isArray(events)) return null
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]
+    if (e && e.type === 'environment/change' && e.data && typeof e.data.id === 'string' && e.data.id) return e.data.id
+  }
+  return null
 }
 
 // 凭证形状 env 名（与官方 dsh-subprocess SENSITIVE_ENV_PATTERN 同式）
@@ -602,6 +647,91 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
     return (isWin && root.length === 2) ? root + '\\' : root
   }
 
+  // ---- I54：多目录工作区环境目录解析（0.4.0+ 官方 workspaceRegistry）----
+  function registryOf(): WorkspaceRegistryLike | null {
+    try {
+      const reg = ctx.get<WorkspaceRegistryLike>('workspaceRegistry')
+      return reg || null
+    } catch (error) { return null }
+  }
+
+  function defaultEnvironmentIdFor(sessionId: string): string | null {
+    const reg = registryOf()
+    if (!reg || typeof reg.resolveBySession !== 'function') return null
+    try {
+      const ws = reg.resolveBySession(sessionId)
+      const id = ws && ws.defaultEnvironmentId
+      return typeof id === 'string' && id ? id : null
+    } catch (error) { return null }
+  }
+
+  function physicalDirOf(p: string): string | null {
+    try {
+      const resolved = fs.realpathSync(p)
+      return fs.statSync(resolved).isDirectory() ? resolved : null
+    } catch (error) { return null }
+  }
+
+  // 取环境记录里的目录资源并按官方 usableDirectories 同规过滤（外加排除
+  // 与主目录重叠的祖先目录）；返回归一化后的其余目录（主目录在首位）。
+  function environmentExtras(envId: string | null, primaryRoot: string): string[] {
+    if (!envId) return []
+    const reg = registryOf()
+    const envs = reg && reg.environments
+    if (!envs || typeof envs.get !== 'function') return []
+    let env: EnvironmentLike | undefined
+    try { env = envs.get(envId) } catch (error) { env = undefined }
+    const resources = env && Array.isArray(env.resources) ? env.resources : []
+    const candidates: string[] = []
+    for (const res of resources) {
+      if (!res || (res.kind !== undefined && res.kind !== 'dir')) continue
+      if (typeof res.path === 'string' && res.path) candidates.push(res.path)
+    }
+    if (!candidates.length) return []
+    const mainPhysical = physicalDirOf(primaryRoot) || primaryRoot
+    const mainRoots = mainPhysical === primaryRoot ? [primaryRoot] : [primaryRoot, mainPhysical]
+    const out: string[] = []
+    for (const dir of selectUsableEnvironmentDirs(candidates, mainRoots, physicalDirOf)) {
+      const normalized = normalizeRoot(dir)
+      if (normalized !== primaryRoot && out.indexOf(normalized) < 0) out.push(normalized)
+    }
+    return out
+  }
+
+  async function resolveRoots(sessionId: string | null): Promise<string[]> {
+    const root = await resolveRoot(sessionId)
+    if (!root) return []
+    try {
+      const live = sessionId && typeof sessions.get === 'function' ? sessions.get(sessionId) : null
+      let envId = environmentIdFromEvents(live ? liveEventsOf(live) : null)
+      // 会话日志尚未记录环境（首轮尚未开始/旧会话）时按官方规则跟随所属
+      // 工作区的默认环境；版本环境缺席都无害地落回单根
+      if (!envId && sessionId) envId = defaultEnvironmentIdFor(sessionId)
+      const extras = environmentExtras(envId, root)
+      return extras.length ? [root, ...extras] : [root]
+    } catch (error) {
+      return [root]
+    }
+  }
+
+  // 同步版给忙态检查用：运行中 agent 的会话可能把目标目录当作其余目录写入，
+  // 只看它的主目录会漏判跨会话冲突（I54）。
+  function rootsOfSession(session: unknown): string[] {
+    try {
+      if (!session || typeof session !== 'object') return []
+      const sess = session as Session
+      const main = currentDirOf(sess) || (sess.header && sess.header.cwd) || null
+      if (!main) return []
+      const primary = normalizeRoot(main)
+      let envId = environmentIdFromEvents(liveEventsOf(sess))
+      if (!envId && sess.id) envId = defaultEnvironmentIdFor(String(sess.id))
+      const extras = environmentExtras(envId, primary)
+      return extras.length ? [primary, ...extras] : [primary]
+    } catch (error) {
+      return []
+    }
+  }
+
   async function resolveRoot(sessionId: string | null): Promise<string | null> {
     const key = sessionId ? String(sessionId) : 'fallback'
     const live = sessionId ? sessions.get(sessionId) : null
@@ -1005,6 +1135,12 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
     // 那里可能本来就有合法条目，重读即可恢复，不丢数据）
     for (const [id, info] of state.snapshots) {
       if (info.root === root) state.snapshots.delete(id)
+      else if (Array.isArray(info.roots) && info.roots.indexOf(root) >= 0) {
+        // 多目录条目只丢本次降级的其余目录，主目录仍在原库的快照可继续用
+        const rest = info.roots.filter((r) => r !== root)
+        if (rest.length > 1) info.roots = rest
+        else delete info.roots
+      }
     }
     state.indexLoaded.delete(root)
     state.indexHealthy.delete(root)
@@ -1170,5 +1306,5 @@ export function createRuntime(ctx: HostContext, config: ResolvedConfig, deps?: {
     return found
   }
 
-  return { state, isWin, scripts, recordError, runShell, runShellMeta, writeTextViaShell, resolveRoot, currentDirOf, resolveGit, homeDirFor, resolveHomeContainer, resolveStore, storeFromDir, tryUpgradeToHome, ensureGit, cleanupLegacy, cleanupAfterGitFailure, rootsWithExistingStore }
+  return { state, isWin, scripts, recordError, runShell, runShellMeta, writeTextViaShell, resolveRoot, resolveRoots, rootsOfSession, currentDirOf, resolveGit, homeDirFor, resolveHomeContainer, resolveStore, storeFromDir, tryUpgradeToHome, ensureGit, cleanupLegacy, cleanupAfterGitFailure, rootsWithExistingStore }
 }

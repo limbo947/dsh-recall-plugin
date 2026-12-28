@@ -403,13 +403,9 @@ export function buildRecallNode(
       if (copied) return
       writeClipboard(text).then(() => {
         setCopied(true)
-        // timer 同经 inject 声明属性访问；未就绪时降级裸 setTimeout。
-        const timer = ctx.timer
-        if (timer && typeof timer.timeout === 'function') {
-          timer.timeout(() => setCopied(false), 1200)
-        } else {
-          setTimeout(() => setCopied(false), 1200)
-        }
+        // 原生 setTimeout：官方 timer 服务键 0.4.0-alpha.2 起迁到 std:timer，
+        // 插件已移除该 inject 依赖（见 compat-audit I53），提示复位无需等宿主服务。
+        setTimeout(() => setCopied(false), 1200)
       })
     }
 

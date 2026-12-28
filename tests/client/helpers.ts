@@ -208,7 +208,6 @@ export function makeCtx(opts: CtxOptions = {}): CtxStub {
     sessions: {},
     workspaces: {},
     uiWorkspace: {},
-    timer: { timeout: (fn: () => void, ms: number) => setTimeout(fn, ms) },
     get: <T = unknown>(name: string): T | undefined => {
       if (opts.services && Object.prototype.hasOwnProperty.call(opts.services, name)) return opts.services[name] as T
       return name === 'conversation' ? conversation as T : undefined

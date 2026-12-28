@@ -32,7 +32,6 @@ function applyAppWithSlotStub(): CapturedRegistration[] {
     sessions: stubSessions().service,
     workspaces: stubWorkspaces().service,
     uiWorkspace: stubUiWorkspace().service,
-    timer: { timeout: () => 0 },
     get: () => undefined,
   }
   createApp(React)(ctx)
@@ -57,5 +56,30 @@ describe('client 装配：版本入口注册', () => {
     const handle = await renderIntoDocument(React.createElement(Header, { sessionId: 's1' }))
     cleanups.push(handle.unmount)
     expect(handle.container.querySelectorAll('.dsh-recall-pager-btn').length).toBe(2)
+  })
+})
+
+describe('client 入口 inject 声明', () => {
+  it('不声明已迁到 std:timer 的旧 timer 服务键（否则 0.4.0-alpha.2+ fiber 永不激活）', async () => {
+    let captured: { id: string; factory: (req: (name: string) => unknown) => { inject: string[] } } | null = null
+    const prev = window.__ModuleLoader__
+    window.__ModuleLoader__ = {
+      load: (opts) => { captured = opts as typeof captured; return opts },
+    }
+    try {
+      // entry.ts 在模块求值时调用 __ModuleLoader__.load 注册插件，动态导入保证桩先就位
+      await import('../../src/client/entry.js')
+    } finally {
+      window.__ModuleLoader__ = prev
+    }
+    expect(captured).toBeTruthy()
+    expect(captured!.id).toBe('dsh-recall-plugin')
+    const plugin = captured!.factory((name) => {
+      if (name === 'react') return React
+      throw new Error('unexpected require: ' + name)
+    })
+    expect(plugin.inject).toEqual(['slots', 'sessions', 'workspaces', 'uiWorkspace'])
+    expect(plugin.inject).not.toContain('timer')
+    expect(plugin.inject).not.toContain('std:timer')
   })
 })
