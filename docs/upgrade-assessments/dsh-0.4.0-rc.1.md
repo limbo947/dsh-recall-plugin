@@ -138,4 +138,4 @@
   7. 文档同步：`docs/reference/` 4 份覆盖 + `README.md` 头部/重拉记录；`docs/dsh-contract.md`；`docs/compat-audit.md`（头部 0.4.0-rc.1 段 + I53/I54 + I6/I7 复核注）；`AGENTS.md`（I53/I54）；`README.md` / `README.en.md`（DSH 徽章/支持版本/peer 段/多目录覆盖说明）；`CHANGELOG.md`。
 - **残留项处理结果**：
   1. 多目录工作区覆盖（I54）：**已实现并验证**（代码、24 例单测、2 条探针、真实 git 脚本多目录集成、文档同步）。
-  2. npm 模式 profile 真实浏览器撤回全链：**已用与发布后等价的临时部署工作区构建跑通点击全链**（见 3.2）；本机 profile 现恢复为原 2.6.10 安装，**npm 发布新版本后**仍建议对实际安装包再跑一次同一链路作为最终发布核验（属外部发布步骤，不再是代码或验证方法的阻塞项）。
+  2. npm 模式 profile 真实浏览器撤回全链：**2.7.0 已发布**（npm latest，GitHub Release `v2.7.0`），web profile `pnpm update dsh-recall-plugin` 实装 2.7.0 后无头浏览器点击全链（预览 2 文件变更 → 确认回退 → 回退完成，磁盘恢复/删除正确、无插件错误）通过（见 3.2）；发布前另已用临时部署工作区构建完成同链路验证。

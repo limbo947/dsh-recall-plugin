@@ -7,6 +7,8 @@
 >
 > 出处标注为 2026-09-01 核验（alpha.3）；每次 dsh 升级后按「复查动作」更新本节「核验日期」。
 >
+> **2.7.0 发版核验（2026-12-29）——多目录工作区覆盖 + dsh 0.4.0-rc.1 适配**：npm latest = **2.7.0**（shasum `fe6cdbe034c1bcb878a654ca84ad0376aee9212b`，27 文件 / 258.2 kB pack / 798.0 kB unpack，与本地 `npm pack --dry-run` 一致）；GitHub Release `v2.7.0` 非 draft/prerelease，tag 指向 `5360a0d`（main）；发布提交 `944918c`（feat：I53/I54）→ `5360a0d`（chore release）。**发布前门禁**：typecheck / build / 单测 681 / client 144 / probe 71 / verify:host / check:dsh / check:react19 / check:upgrade 全绿；推送后 CI（main 与 v2.7.0 tag）均 success。**本机 npm 模式实装**：web profile `pnpm update dsh-recall-plugin` 后实装 `2.7.0`（`lib/agent-busy.js` 在位、lockfile 升 2.7.0），`dsh --profile web --no-open --port 0` 启动成功，真实浏览器点击链（既有会话撤回 → 预览 2 文件变更（修改 1 / 删除 1）→ 确认回退 → 回退完成，磁盘文件恢复/删除正确、无插件错误）通过；测试后已恢复 profile 数据与 `dsh-settings` junction。
+>
 > **0.4.0-rc.1 核验（2026-12-28，同日处理残留项）——一处真实破坏（已修）+ 一处功能覆盖限制（已补全）；peer 扩段（已做）；探针 71 条**：
 > **版本链路**：`0.3.0-rc.4`(12-18) → `0.3.0-rc.5`（仅 pwsh 工具 description 可选/超时转后台状态显示） → `0.4.0-alpha.1` / `alpha.2` / `alpha.3` → `rc.1`(12-26)；release notes 70 条（新增 3 / 优化 13 / 修复 22 / 其他 32），官方随包升级指南 0.4.0 三组共 28 篇（alpha.1 12 / alpha.2 15 / alpha.3 1）。
 > **核验方式**：基线与新版实装树逐文件 SHA256（排除 `*.map`；31,294 → 31,764 文件；新增 804 / 删除 334 / 变更 4,097）+ 70 条 release notes 逐条筛查 + 28 篇升级指南核对 + 探针直读新版 `.d.ts`/实现 + 消费点逐行核对 + 门禁实跑 + 镜像 13 源重拉（9 同 4 异）。
